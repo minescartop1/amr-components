@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261206001
+-- AMR_BUILD: 20261206002
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261206001
+shared.AMRFischBuild = 20261206002
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -139,7 +139,7 @@ local Cfg = {
         module     = "client.legacyControllers.ReelController",
         win        = true,
         liveMovePx = 2,
-        delaySecs  = 2.0,
+        delaySecs  = 0.0,   -- was 2.0; the finish now waits only for the session table (found while the bar is still static)
         failPct    = 0,
         waitSecs   = 1.5,
     },
@@ -651,6 +651,7 @@ local State = {
     EventAlerts = false, AntiAFK = true,
     Speed = false, Fly = false, ZoneBoat = false,
     FreezeChar = false, NoClip = false, FPSBoost = false, CatchNotify = false,
+    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false,
     AutoFavourite = false,
     ReelSnap = false, FreezeFish = false, NoFail = false, FillBar = false, ProgMod = false,
 }
@@ -817,7 +818,45 @@ local function doShake()
     local pg = playerGui()
     if not pg then return end
     local btn = resolve(pg, Cfg.Gui.shake .. "." .. Cfg.Gui.shakeButton)
-    if btn then guiCenterClick(btn) end
+    if not guiShowing(btn) then return end
+    -- A mouse click at the button's centre misses: the button moves while it tweens in. So the button is activated without any position:
+    -- 1) the button's own connected handlers are fired, 2) otherwise it is selected and Return is pressed, 3) last, the old click.
+    -- NOT verified in game which of the three the executor supports.
+    if btn:IsA("GuiButton") and getconnections then
+        local fired = false
+        for _, name in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }) do
+            local okc, conns = pcall(function() return getconnections(btn[name]) end)
+            if okc and type(conns) == "table" then
+                for _, c in ipairs(conns) do
+                    if pcall(function() c:Fire() end) then fired = true end
+                end
+            end
+        end
+        if fired then return end
+    end
+    local okSel = pcall(function()
+        GuiService.SelectedObject = btn
+        VIM:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+        VIM:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+    end)
+    pcall(function() GuiService.SelectedObject = nil end)
+    if not okSel then guiCenterClick(btn) end
+end
+
+-- After an instant finish or a snap the game's own cleanup is not trusted to give the controls back (the mobile thumbstick vanished).
+-- NOT verified as the cause: this only re-enables the control module and the touch gui.
+Extra.restoreControls = function()
+    pcall(function()
+        local scripts = LocalPlayer:FindFirstChild("PlayerScripts")
+        local pm = scripts and scripts:FindFirstChild("PlayerModule")
+        if pm then require(pm):GetControls():Enable() end
+    end)
+    pcall(function()
+        local pg = playerGui()
+        local tg = pg and pg:FindFirstChild("TouchGui")
+        if tg and tg:IsA("ScreenGui") then tg.Enabled = true end
+    end)
+    pcall(function() GuiService.SelectedObject = nil end)
 end
 
 local reelPrev = nil
@@ -1959,18 +1998,84 @@ local function applyFly()
     if not State.Fly or Teleporting then return end
     local r = root()
     local cam = Workspace.CurrentCamera
-    if not (r and cam) or r.Anchored then return end
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not (r and cam and hum) or r.Anchored then return end
     local dir = Vector3.zero
+    -- MoveDirection carries the thumbstick, WASD and gamepad alike (the old version read WASD only, so on a phone nothing moved)
+    local md = hum.MoveDirection
+    if md.Magnitude > 0.05 then
+        local rel = cam.CFrame:VectorToObjectSpace(md)
+        dir += cam.CFrame.LookVector * (-rel.Z) + cam.CFrame.RightVector * rel.X
+    end
     if not UIS:GetFocusedTextBox() then
-        local look, right = cam.CFrame.LookVector, cam.CFrame.RightVector
-        if UIS:IsKeyDown(Enum.KeyCode.W) then dir += look end
-        if UIS:IsKeyDown(Enum.KeyCode.S) then dir -= look end
-        if UIS:IsKeyDown(Enum.KeyCode.D) then dir += right end
-        if UIS:IsKeyDown(Enum.KeyCode.A) then dir -= right end
-        if UIS:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.new(0, 1, 0) end
+        if UIS:IsKeyDown(Enum.KeyCode.Space) or hum.Jump then dir += Vector3.new(0, 1, 0) end
         if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.new(0, 1, 0) end
     end
     r.AssemblyLinearVelocity = dir.Magnitude > 0 and dir.Unit * Cfg.Char.flySpeed or Vector3.zero
+end
+
+-- Fullbright, No Fog, Walk On Water: local changes, re-applied every frame because the game may reset lighting, undone when switched off.
+-- Walk On Water puts an invisible platform at the water surface found by a downward ray (IgnoreWater = false). NOT verified that the
+-- ocean in this game is terrain water.
+Extra.world = {}
+function Extra.applyWorld()
+    local W = Extra.world
+    if State.Fullbright then
+        if not W.light then
+            W.light = { Brightness = Lighting.Brightness, ClockTime = Lighting.ClockTime, GlobalShadows = Lighting.GlobalShadows,
+                Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient }
+        end
+        Lighting.Brightness, Lighting.ClockTime, Lighting.GlobalShadows = 2, 14, false
+        Lighting.Ambient, Lighting.OutdoorAmbient = Color3.fromRGB(190, 190, 190), Color3.fromRGB(190, 190, 190)
+    elseif W.light then
+        for k, v in pairs(W.light) do Lighting[k] = v end
+        W.light = nil
+    end
+    if State.NoFog then
+        if not W.fog then
+            W.fog = { end_ = Lighting.FogEnd, start = Lighting.FogStart, atm = {} }
+            for _, a in ipairs(Lighting:GetChildren()) do
+                if a:IsA("Atmosphere") then W.fog.atm[a] = { Density = a.Density, Haze = a.Haze } end
+            end
+        end
+        Lighting.FogEnd, Lighting.FogStart = 1e9, 1e9
+        for _, a in ipairs(Lighting:GetChildren()) do
+            if a:IsA("Atmosphere") then
+                if not W.fog.atm[a] then W.fog.atm[a] = { Density = a.Density, Haze = a.Haze } end
+                a.Density, a.Haze = 0, 0
+            end
+        end
+    elseif W.fog then
+        Lighting.FogEnd, Lighting.FogStart = W.fog.end_, W.fog.start
+        for a, v in pairs(W.fog.atm) do
+            if a.Parent then a.Density, a.Haze = v.Density, v.Haze end
+        end
+        W.fog = nil
+    end
+    local r = root()
+    if State.WalkWater and r then
+        local rp = RaycastParams.new()
+        rp.FilterType = Enum.RaycastFilterType.Exclude
+        rp.FilterDescendantsInstances = { character(), W.platform }
+        rp.IgnoreWater = false
+        local hit = Workspace:Raycast(r.Position, Vector3.new(0, -14, 0), rp)
+        if hit and hit.Material == Enum.Material.Water then
+            if not W.platform then
+                local p = Instance.new("Part")
+                p.Name, p.Size, p.Anchored, p.CanCollide, p.Transparency = "WaterWalk", Vector3.new(16, 1, 16), true, true, 1
+                p.CanQuery, p.CanTouch = false, false
+                W.platform = p
+            end
+            W.platform.CFrame = CFrame.new(r.Position.X, hit.Position.Y - 0.5, r.Position.Z)
+            W.platform.Parent = Workspace
+        elseif W.platform then
+            W.platform.Parent = nil
+        end
+    elseif W.platform then
+        W.platform:Destroy()
+        W.platform = nil
+    end
 end
 
 local fpsSaved = nil
@@ -3528,16 +3633,19 @@ do
                 local money = Extra.moneyNow and Extra.moneyNow() or nil
                 if money and money < rec[2] then log(string.format("buy all: stopping, %s costs %d and you have %d", rec[1], rec[2], money)) break end
                 task.wait(3.5)
-                local okb, why = Extra.buyRod(rec[1])
-                if okb then
+                Extra.buyRod(rec[1])
+                -- buyRod says true when the confirm was pressed, not when the server took the money: the rod data decides
+                local got, t0 = false, os.clock()
+                while os.clock() - t0 < 4 do
+                    if ownsRod(rec[1]) then got = true break end
+                    task.wait(0.4)
+                end
+                if got then
                     n = n + 1
+                    log("buy all: bought " .. rec[1])
                 else
-                    local lw = string.lower(why or "")
-                    if string.find(lw, "enough", 1, true) or string.find(lw, "afford", 1, true) or string.find(lw, "insufficient", 1, true) then
-                        log("buy all: " .. rec[1] .. " needs more C$, stopping")
-                        break
-                    end
-                    log("buy all: " .. rec[1] .. " did not go through (" .. tostring(why) .. "), skipping it and going on")
+                    log("buy all: " .. rec[1] .. " did not arrive, stopping (dearer rods will not go through either)")
+                    break
                 end
             end
         end
@@ -4101,7 +4209,16 @@ end
 
 end -- do (events, gear)
 
-local function moneyNow() return Cfg.Unset.money and readNumberValue(Cfg.Unset.money) or nil end
+local function moneyNow()
+    if Cfg.Unset.money then return readNumberValue(Cfg.Unset.money) end
+    -- best guess, NOT verified: a currency value under leaderstats
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    for _, nm in ipairs({ "C$", "Money", "Coins", "Cash" }) do
+        local v = ls and ls:FindFirstChild(nm)
+        if v and (v:IsA("IntValue") or v:IsA("NumberValue")) then return v.Value end
+    end
+    return nil
+end
 Extra.moneyNow = moneyNow
 
 local function trackerText()
@@ -4404,6 +4521,12 @@ local function buildUI()
     addToggle(misc, "FreezeChar", "Freeze Character")
     addToggle(misc, "NoClip", "NoClip")
     addToggle(misc, "FPSBoost", "FPS Booster")
+    addToggle(misc, "InfJump", "Infinite Jump")
+    addToggle(misc, "WalkWater", "Walk On Water", "An invisible platform at the water surface under your feet.")
+
+    local vis = Tabs.Char:AddRightGroupbox("Visuals")
+    addToggle(vis, "Fullbright", "Fullbright")
+    addToggle(vis, "NoFog", "No Fog")
 
     -- INFO ------------------------------------------------------------------------------
     local status = Tabs.Info:AddLeftGroupbox("Status")
@@ -4485,6 +4608,13 @@ Stats.startMoney = moneyNow()
 loadIslands()
 watchBackpackForCatches()
 
+UIS.JumpRequest:Connect(function()
+    if not Run.alive or not State.InfJump then return end
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
 LocalPlayer.Idled:Connect(function()
     if not Run.alive or not State.AntiAFK then return end
     VU:CaptureController()
@@ -4557,10 +4687,13 @@ task.spawn(function()
         pcall(applyFps)
         pcall(applySpeed)
         pcall(applyFly)
+        pcall(Extra.applyWorld)
         RunService.Stepped:Wait()
     end
     State.FreezeChar, State.NoClip, State.FPSBoost = false, false, false
     State.Speed, State.Fly = false, false
+    State.Fullbright, State.NoFog, State.WalkWater = false, false, false
+    pcall(Extra.applyWorld)
     pcall(applySpeed)
     pcall(applyFreeze)
     pcall(applyNoClip)
@@ -4591,6 +4724,16 @@ task.spawn(function()
         end
         if reelActive() then
             reelWasActive = true
+            if needSession() and reelSession == nil and not Extra.sessSearching and os.clock() - (Extra.sessTry or 0) > 0.6 then
+                -- getgc is slow (about a second): start it as soon as the bar shows, not when the fish bites
+                Extra.sessSearching, Extra.sessTry = true, os.clock()
+                local myReel = Extra.reelId or 0
+                task.spawn(function()
+                    local s = findReelSession()
+                    if s and reelSession == nil and (Extra.reelId or 0) == myReel then reelSession = s end
+                    Extra.sessSearching = false
+                end)
+            end
             local fx = reelFishX()
             if fx and reelFirstX == nil then reelFirstX = fx end
             if reelLiveAt == nil and fx and reelFirstX and math.abs(fx - reelFirstX) > Cfg.Instant.liveMovePx then
@@ -4602,8 +4745,11 @@ task.spawn(function()
                 end
                 if needSession() then
                     task.spawn(function()
-                        local s, why = findReelSession()
-                        reelSession = s
+                        local s, why = reelSession, nil
+                        if not s then
+                            s, why = findReelSession()
+                            reelSession = s
+                        end
                         if not s then
                             log("reel session NOT found: " .. tostring(why))
                             return
@@ -4628,7 +4774,8 @@ task.spawn(function()
             reelIsLive = reelLiveAt ~= nil
             if reelSession then pcall(applyReelTick, reelSession) end
             if State.InstantReel then
-                if reelLiveAt and instantFiredAt == nil and os.clock() - reelLiveAt >= Cfg.Instant.delaySecs then
+                if reelLiveAt and instantFiredAt == nil and os.clock() - reelLiveAt >= Cfg.Instant.delaySecs
+                    and (reelSession ~= nil or os.clock() - reelLiveAt > 3) then
                     instantFiredAt = os.clock()
                     local s = reelSession
                     task.spawn(function() pcall(doInstantReel, s) end)
@@ -4647,6 +4794,9 @@ task.spawn(function()
         else
             if reelWasActive then
                 reelWasActive = false
+                Extra.reelId = (Extra.reelId or 0) + 1
+                Extra.sessSearching = false
+                if instantFiredAt ~= nil then task.delay(0.6, Extra.restoreControls) end
                 reelEndedAt = os.clock()
                 castPending = true
                 lineOut = false
