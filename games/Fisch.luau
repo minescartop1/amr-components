@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261207005
+-- AMR_BUILD: 20261207006
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261207005
+shared.AMRFischBuild = 20261207006
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -4345,6 +4345,143 @@ local function watchBackpackForCatches()
     end)
 end
 
+--==================== GAME DUMP ====================
+-- One button that reads what quests, rods and casting are built from and writes three text files to AMR/Fisch/:
+--   game_dump_tree.txt     ReplicatedStorage tree, every remote object, every ProximityPrompt in Workspace (with position), the player's
+--                          value objects and the top of PlayerGui
+--   game_dump_hits.txt     every script line that mentions FishingRod/Cast, quest, Angler, Purchase, Rod/Equip or Daily, with context
+--   game_dump_modules.txt  the full source of every module or script whose name says rod, quest, angler, shop, bait, item, npc or dialog
+-- Read only: it decompiles and lists, nothing is fired or changed.
+function Extra.dumpGame()
+    if Extra.dumping then log("game dump: already running") return end
+    if not (decompile and writefile) then log("game dump: this executor needs decompile and writefile") return end
+    Extra.dumping = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local function put(name, lines)
+                local text = table.concat(lines, "\n")
+                if #text > 1800000 then text = string.sub(text, 1, 1800000) .. "\n-- cut at 1.8 MB" end
+                local wok, werr = pcall(writefile, name, text)
+                log("game dump: " .. name .. (wok and (" written, " .. #text .. " bytes") or (" write failed: " .. tostring(werr))))
+            end
+            local tree = {}
+            local function add(s) tree[#tree + 1] = s end
+
+            add("== ReplicatedStorage tree (depth 4) ==")
+            local function walk(inst, depth, prefix)
+                if depth > 4 or #tree > 8000 then return end
+                for _, c in ipairs(inst:GetChildren()) do
+                    add(prefix .. c.ClassName .. " " .. c.Name)
+                    walk(c, depth + 1, prefix .. "  ")
+                end
+            end
+            walk(RS, 1, "  ")
+
+            add("")
+            add("== remote objects in ReplicatedStorage ==")
+            for i, d in ipairs(RS:GetDescendants()) do
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+                    add(d.ClassName .. " " .. d:GetFullName())
+                end
+                if i % 3000 == 0 then task.wait() end
+            end
+
+            add("")
+            add("== ProximityPrompts in Workspace: path | action | object | position ==")
+            for i, d in ipairs(Workspace:GetDescendants()) do
+                if d:IsA("ProximityPrompt") then
+                    local pos = "?"
+                    pcall(function()
+                        local p = d.Parent
+                        local v = p:IsA("BasePart") and p.Position or (p:IsA("Attachment") and p.WorldPosition) or nil
+                        if not v and p:IsA("Model") then v = p:GetPivot().Position end
+                        if v then pos = string.format("%.0f, %.0f, %.0f", v.X, v.Y, v.Z) end
+                    end)
+                    add(d:GetFullName() .. " | " .. d.ActionText .. " | " .. d.ObjectText .. " | " .. pos)
+                end
+                if i % 3000 == 0 then task.wait() end
+            end
+
+            add("")
+            add("== value objects under the player ==")
+            for _, d in ipairs(LocalPlayer:GetDescendants()) do
+                if d:IsA("ValueBase") then add(d.ClassName .. " " .. d:GetFullName() .. " = " .. tostring(d.Value)) end
+            end
+            add("")
+            add("== PlayerGui children ==")
+            local pg = playerGui()
+            if pg then for _, c in ipairs(pg:GetChildren()) do add(c.ClassName .. " " .. c.Name) end end
+            put("game_dump_tree.txt", tree)
+
+            local scripts = {}
+            local function collect(root)
+                if not root then return end
+                for _, d in ipairs(root:GetDescendants()) do
+                    if d:IsA("LocalScript") or d:IsA("ModuleScript") then scripts[#scripts + 1] = d end
+                end
+            end
+            collect(RS)
+            collect(LocalPlayer:FindFirstChild("PlayerScripts"))
+            log("game dump: " .. #scripts .. " scripts to read, this takes a while")
+
+            local kws = { "FishingRod/Cast", "Quest", "quest", "Angler", "Purchase", "Rod/Equip", "Daily" }
+            local nameKeys = { "rod", "quest", "angler", "shop", "bait", "item", "npc", "dialog" }
+            local hits, mods, modBytes = {}, {}, 0
+            for i, s in ipairs(scripts) do
+                if not Run.alive then return end
+                local dok, src = pcall(decompile, s)
+                if dok and type(src) == "string" then
+                    local lines = {}
+                    for line in string.gmatch(src, "([^\n]*)\n?") do lines[#lines + 1] = line end
+                    local keep, found = {}, 0
+                    for li, line in ipairs(lines) do
+                        for _, kw in ipairs(kws) do
+                            if string.find(line, kw, 1, true) then
+                                found += 1
+                                if found <= 14 then
+                                    for j = math.max(1, li - 10), math.min(#lines, li + 10) do keep[j] = true end
+                                end
+                                break
+                            end
+                        end
+                    end
+                    if found > 0 then
+                        hits[#hits + 1] = "== " .. s:GetFullName() .. " == (" .. #lines .. " lines, " .. found .. " matching lines)"
+                        local last = 0
+                        for li = 1, #lines do
+                            if keep[li] then
+                                if last ~= 0 and li > last + 1 then hits[#hits + 1] = "   --" end
+                                hits[#hits + 1] = string.format("%5d  %s", li, lines[li])
+                                last = li
+                            end
+                        end
+                        hits[#hits + 1] = ""
+                    end
+                    local lname = string.lower(s.Name)
+                    for _, key in ipairs(nameKeys) do
+                        if string.find(lname, key, 1, true) and modBytes < 1500000 then
+                            modBytes += #src
+                            mods[#mods + 1] = "==== " .. s:GetFullName() .. " ==== (" .. #lines .. " lines)"
+                            mods[#mods + 1] = #src > 150000 and (string.sub(src, 1, 150000) .. "\n-- cut at 150 KB") or src
+                            mods[#mods + 1] = ""
+                            break
+                        end
+                    end
+                end
+                if i % 10 == 0 then
+                    task.wait()
+                    if i % 100 == 0 then log("game dump: read " .. i .. " of " .. #scripts .. " scripts") end
+                end
+            end
+            put("game_dump_hits.txt", hits)
+            put("game_dump_modules.txt", mods)
+            log("game dump: done. Files are in AMR/Fisch/ in the executor workspace")
+        end)
+        Extra.dumping = false
+        if not ok then log("game dump failed: " .. tostring(err)) end
+    end)
+end
+
 --==================== LOCATIONS (islands with their zones) ====================
 -- Every island, each followed by its fishing zones: by name prefix first, otherwise the nearest (flat distance to the island's saved spot,
 -- marker or dock). Zones with no island position to compare with go to the end. Returns labels, label -> entry, zone count, spot count.
@@ -4669,6 +4806,8 @@ local function buildUI()
     -- SCAN ------------------------------------------------------------------------------
     local probes = Tabs.Scan:AddLeftGroupbox("Remote and code probes")
     probes:AddLabel("Read-only probes: they decompile scripts or read the live session and write text files to AMR/Fisch/ in the executor workspace.", true)
+    addButton(probes, "Dump Game (quests, rods, casting)", function() Extra.dumpGame() end,
+        "Writes game_dump_tree.txt, game_dump_hits.txt and game_dump_modules.txt to AMR/Fisch/. Read only. Takes a minute or two.")
     addButton(probes, "Remote Map", function() runRemoteMap() end, "Decompiles the game's scripts and lists every remote with its callers.")
     addButton(probes, "Read Callsites", function() runCallsiteRead() end)
     addButton(probes, "Dump Dialog Nodes", function() runDialogDump() end)
