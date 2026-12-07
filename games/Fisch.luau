@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261207002
+-- AMR_BUILD: 20261207003
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261207002
+shared.AMRFischBuild = 20261207003
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -130,16 +130,19 @@ local Cfg = {
     --    | field names re-confirmed by session_dump.txt 2026-12-03].
     -- liveMovePx: [fisch log 2026-12-02 23:41] the reel bar is visible and static (e=0 ev=0) for up to ~40s before the
     --   fish bites, then the fish jumps by tens of pixels. The timer starts when the fish has moved more than this (my pick).
-    -- delaySecs: seconds after the reel goes live before EndMinigame is called (my pick, 2.0 verified to land a catch).
-    --   The server may check time since Reel/Start. Raise it if the server rejects the finish.
+    -- minLiveSecs: seconds between "the fish moved" and the EndMinigame call. 0 = as soon as the session table is in hand. There is no
+    --   slider for it. 2.0 is the value that was verified to land a catch (2026-12-02); 0 is NOT verified: the server may check time
+    --   since Reel/Start, and if the finish is rejected (EndMinigame result=false in the notifications) raise this value.
+    -- earlySearch: find the session table while the bar is still static (getgc takes about a second), so the finish does not wait for it.
     -- failPct: share of instant reels ended with win = false on purpose, which sets the result to 0 and loses the fish
     --   [win = false path read from the same decompile, not run]. My pick, 0 = never.
     -- waitSecs: how long to wait for the bar to close after the call before the controller takes over (my pick).
     Instant = {
         module     = "client.legacyControllers.ReelController",
         win        = true,
-        liveMovePx = 2,
-        delaySecs  = 2.0,   -- 2.0 is the value verified to land a catch (2026-12-02); 0.0 was never verified
+        liveMovePx = 0.1,   -- the static fish x does not change at all, so any real change is the fish moving (was 2)
+        minLiveSecs = 0,
+        earlySearch = true,
         failPct    = 0,
         waitSecs   = 1.5,
     },
@@ -389,7 +392,7 @@ local Cfg = {
     --   settleSecs      = pause after the first ground hit, then re-cast so a half-streamed surface doesn't win
     --   waterSearchMax  = outer radius of the ring search for dry ground when the marker hit is water
     --   waterSearchStep = ring spacing for that search
-    Teleport = { groundWaitSecs = 15, markerLift = 60, rayLength = 6000, settleSecs = 0.6, waterSearchMax = 400, waterSearchStep = 40 },
+    Teleport = { groundWaitSecs = 25, markerLift = 60, rayLength = 6000, settleSecs = 0.6, waterSearchMax = 400, waterSearchStep = 40 },
 
     -- Island order of precedence: saved spot (fisch_islands.json) > live part under Workspace.world (paths) > marker.
     -- paths: [folder paths under Workspace.world | Roslit verified live 2026-12-02 (teleported to -1510.4, 129.8, 615.4)]
@@ -966,22 +969,27 @@ end
 
 -- Finds the live reel session table in the GC: the object ReelController passes to EndMinigame.
 -- Returns the table, or nil and a reason. getgc(true) is heavy, so this runs once per reel, never per frame.
-local function findReelSession()
+local function findReelSession(exclude)
     if not getgc then return nil, "this executor has no getgc" end
     local ok, objs = pcall(getgc, true)
     if not ok or type(objs) ~= "table" then return nil, "getgc failed: " .. tostring(objs) end
-    local found, count = nil, 0
+    local fresh, any, count = nil, nil, 0
     for _, t in ipairs(objs) do
-        if type(t) == "table"
+        if type(t) == "table" and t ~= exclude
             and rawget(t, "active") == true
             and type(rawget(t, "progress")) == "number"
             and rawget(t, "BuildEndingData") ~= nil then
             count += 1
-            if not found then found = t end
+            any = any or t
+            -- a running reel is between empty and full (the logs show new sessions start near 26-27); a finished one that is still in
+            -- memory sits at an end value. NOT verified for every case, so it only decides the preference.
+            local p = rawget(t, "progress")
+            if not fresh and p > 0 and p < 100 then fresh = t end
         end
     end
+    local found = fresh or any
     if not found then return nil, "no table with active, progress and BuildEndingData" end
-    if count > 1 then log("reel session scan: " .. count .. " candidates, using the first") end
+    if count > 1 then log("reel session scan: " .. count .. " candidates, using " .. (fresh and "the first mid-reel one" or "the first")) end
     return found
 end
 
@@ -2064,7 +2072,8 @@ function Extra.applyWorld()
         rp.FilterType = Enum.RaycastFilterType.Exclude
         rp.FilterDescendantsInstances = { character(), W.platform }
         rp.IgnoreWater = false
-        local hit = Workspace:Raycast(r.Position, Vector3.new(0, -14, 0), rp)
+        -- from above the character: once you are in the water the surface is over your head, and a ray started at the root never sees it
+        local hit = Workspace:Raycast(r.Position + Vector3.new(0, 10, 0), Vector3.new(0, -60, 0), rp)
         if hit and hit.Material == Enum.Material.Water then
             if not W.platform then
                 local p = Instance.new("Part")
@@ -2074,6 +2083,11 @@ function Extra.applyWorld()
             end
             W.platform.CFrame = CFrame.new(r.Position.X, hit.Position.Y - 0.5, r.Position.Z)
             W.platform.Parent = Workspace
+            if r.Position.Y < hit.Position.Y + 2.5 then
+                -- already swimming: lift onto the pad
+                r.CFrame = r.CFrame + Vector3.new(0, hit.Position.Y + 3 - r.Position.Y, 0)
+                r.AssemblyLinearVelocity = Vector3.zero
+            end
         elseif W.platform then
             W.platform.Parent = nil
         end
@@ -2181,13 +2195,34 @@ local function groundRay(x, topY, z)
 end
 
 local function waitForGround(x, topY, z, timeoutSecs)
-    local t0 = os.clock()
+    local t0, lastStream = os.clock(), -10
     while os.clock() - t0 < timeoutSecs do
         local hit = groundRay(x, topY, z)
         if hit then return hit end
+        -- ask the engine to load the map around the destination again every couple of seconds: a far island does not stream in
+        -- by itself quickly enough, which is when the teleport used to give up and send you back
+        if os.clock() - lastStream > 2 then
+            lastStream = os.clock()
+            pcall(function() LocalPlayer:RequestStreamAroundAsync(Vector3.new(x, topY - 40, z), 2) end)
+        end
         task.wait(0.15)
     end
     return nil
+end
+
+-- After a landing the server can pull the character back (it answers a big jump with its own position). Hold the landing point for a
+-- moment: if the character is more than 25 studs away it is put back, up to the time given.
+Extra.holdAt = function(r, pos, secs)
+    local t0 = os.clock()
+    while os.clock() - t0 < secs do
+        if not r.Parent then return end
+        if (r.Position - pos).Magnitude > 25 then
+            r.AssemblyLinearVelocity = Vector3.zero
+            r.CFrame = CFrame.new(pos)
+            log("teleport: pulled back by the server, put you at the destination again")
+        end
+        task.wait(0.1)
+    end
 end
 
 -- Returns the given hit when it is not water, else the first non-water ground hit on expanding rings
@@ -2245,6 +2280,8 @@ local function islandTeleport(isl)
     Teleporting = true
     task.spawn(function()
         local origin = r.CFrame
+        local finalPos = nil
+        pcall(function() LocalPlayer:RequestStreamAroundAsync(target, 3) end)
         local ok, err = pcall(function()
             r.AssemblyLinearVelocity = Vector3.zero
             if mode == "exact" then
@@ -2252,6 +2289,7 @@ local function islandTeleport(isl)
                 r.CFrame = CFrame.new(start)
                 r.Anchored = true
                 local hit = waitForGround(start.X, start.Y + 40, start.Z, Cfg.Teleport.groundWaitSecs)
+                finalPos = hit and (hit.Position + Vector3.new(0, 4, 0)) or start
                 log(string.format("teleported to %s via %s at Vector3.new(%.1f, %.1f, %.1f), ground %s",
                     isl.name, source, target.X, target.Y, target.Z, hit and "confirmed" or "NOT confirmed"))
             else
@@ -2266,6 +2304,7 @@ local function islandTeleport(isl)
                     local use = dry or hit
                     local land = use.Position + Vector3.new(0, 4, 0)
                     r.CFrame = CFrame.new(land)
+                    finalPos = land
                     if dry and dry ~= hit then
                         log(string.format("teleported to %s via %s, marker was water, moved %.0f studs to dry ground at Vector3.new(%.1f, %.1f, %.1f) on %s",
                             isl.name, source, (Vector3.new(land.X, 0, land.Z) - Vector3.new(target.X, 0, target.Z)).Magnitude,
@@ -2286,6 +2325,7 @@ local function islandTeleport(isl)
             r.AssemblyLinearVelocity = Vector3.zero
         end)
         if r.Parent then r.Anchored = false end
+        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
         Teleporting = false
         if not ok then log("teleport failed: " .. tostring(err)) end
     end)
@@ -2735,6 +2775,7 @@ local function zoneTeleport(zoneName)
     Teleporting = true
     task.spawn(function()
         local origin = r.CFrame
+        local finalPos = nil
         local ok, err = pcall(function()
             r.AssemblyLinearVelocity = Vector3.zero
             local topY = target.Y + part.Size.Y / 2 + Cfg.Zones.rayLift
@@ -2756,6 +2797,7 @@ local function zoneTeleport(zoneName)
                 end
                 local land = use.Position + Vector3.new(0, 3, 0)
                 r.CFrame = CFrame.new(land)
+                finalPos = land
                 log(string.format("zone %s: landed at Vector3.new(%.1f, %.1f, %.1f) on %s%s", zoneName, land.X, land.Y, land.Z,
                     use.Material.Name, note))
             else
@@ -2766,6 +2808,7 @@ local function zoneTeleport(zoneName)
             r.AssemblyLinearVelocity = Vector3.zero
         end)
         if r.Parent then r.Anchored = false end
+        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
         Teleporting = false
         if not ok then log("zone teleport failed: " .. tostring(err)) end
     end)
@@ -4276,6 +4319,66 @@ local function watchBackpackForCatches()
     end)
 end
 
+--==================== LOCATIONS (islands with their zones) ====================
+-- Every island, each followed by its fishing zones: by name prefix first, otherwise the nearest (flat distance to the island's saved spot,
+-- marker or dock). Zones with no island position to compare with go to the end. Returns labels, label -> entry, zone count, spot count.
+function Extra.locations()
+    local groups = {}
+    for _, isl in ipairs(Cfg.Islands) do
+        local p = nil
+        local sv = IslandSaves[isl.name]
+        if type(sv) == "table" and type(sv[1]) == "number" then p = Vector3.new(sv[1], sv[2], sv[3]) end
+        groups[#groups + 1] = { isl = isl, pos = p or isl.marker or isl.spot, zones = {} }
+    end
+    local loose, nz, ns = {}, 0, 0
+    local byName = collectZones()
+    if byName then
+        for zn, rec in pairs(byName) do
+            nz += 1
+            local sx, sz, n = 0, 0, 0
+            for _, part in ipairs(rec.parts) do sx, sz, n = sx + part.Position.X, sz + part.Position.Z, n + 1 end
+            ns += n
+            local best, bestD = nil, math.huge
+            -- the name decides first when it starts with an island's name ("Roslit Bay Ocean" belongs to Roslit); distance decides the rest
+            do
+                local lname, bestLen = string.lower(zn), 0
+                for _, g in ipairs(groups) do
+                    local gl = string.lower(g.isl.name)
+                    if #gl > bestLen and string.sub(lname, 1, #gl) == gl then best, bestLen = g, #gl end
+                end
+            end
+            if n > 0 and not best then
+                local mx, mz = sx / n, sz / n
+                for _, g in ipairs(groups) do
+                    if g.pos then
+                        local d = math.sqrt((mx - g.pos.X) ^ 2 + (mz - g.pos.Z) ^ 2)
+                        if d < bestD then best, bestD = g, d end
+                    end
+                end
+            end
+            if best then best.zones[#best.zones + 1] = zn else loose[#loose + 1] = zn end
+        end
+    end
+    local labels, map = {}, {}
+    for _, g in ipairs(groups) do
+        labels[#labels + 1] = g.isl.name
+        map[g.isl.name] = { kind = "island", isl = g.isl }
+        table.sort(g.zones)
+        for _, zn in ipairs(g.zones) do
+            local l = "   > " .. zn
+            labels[#labels + 1] = l
+            map[l] = { kind = "zone", name = zn }
+        end
+    end
+    table.sort(loose)
+    for _, zn in ipairs(loose) do
+        local l = "   ? " .. zn
+        labels[#labels + 1] = l
+        map[l] = { kind = "zone", name = zn }
+    end
+    return labels, map, nz, ns
+end
+
 --==================== UI (hub menu, Obsidian) ====================
 local function buildUI()
     local Opt = Library.Options
@@ -4363,8 +4466,6 @@ local function buildUI()
     addToggle(auto, "AutoShake", "Auto Shake")
     addToggle(auto, "AutoReel", "Auto Reel")
     addToggle(auto, "InstantReel", "Instant Reel", "Calls the game's own EndMinigame on the live reel session after the delay below.")
-    addSlider(auto, "InstantDelay", "Instant finish delay", 0, 5, 1, " s",
-        function() return Cfg.Instant.delaySecs end, function(v) Cfg.Instant.delaySecs = v end)
     addSlider(auto, "FailPct", "Reel fail chance", 0, 100, 0, "%",
         function() return Cfg.Instant.failPct end, function(v) Cfg.Instant.failPct = v end,
         "Share of instant reels ended as a loss on purpose. 0 = never.")
@@ -4444,33 +4545,46 @@ local function buildUI()
     addButton(buy, "Buy ALL rods I can afford (cheapest first)", function() Extra.buyAllRods() end)
 
     -- MOVE ------------------------------------------------------------------------------
-    local isl = Tabs.Move:AddLeftGroupbox("Islands")
-    isl:AddLabel("Pick an island and teleport. Save My Spot stores your current position as that island's landing spot (it is used before the live spawn part and the map marker).", true)
-    local islandByName, islandNames = {}, {}
-    for _, i in ipairs(Cfg.Islands) do
-        islandByName[i.name] = i
-        islandNames[#islandNames + 1] = i.name
+    local isl = Tabs.Move:AddLeftGroupbox("Locations")
+    isl:AddLabel("Every island followed by the fishing zones nearest to it (marked >). Zones are remembered as you pass them; Refresh Zones adds new ones. Save My Spot stores your position as the island's landing spot.", true)
+    local locMap = {}
+    local islandNote, zoneNote = nil, nil
+    local function refreshNote()
+        local dd = Opt.Fisch_IslandSel
+        local e = locMap[dd and dd.Value or ""]
+        if not (islandNote and e) then return end
+        local text = e.kind == "zone" and "Fishing zone" or (IslandSaves[e.isl.name] and "Saved spot: yes" or "Saved spot: none")
+        pcall(function() islandNote:SetText(text) end)
     end
-    local islandNote = nil
-    local function refreshIslandNote()
-        local i = islandByName[Opt.Fisch_IslandSel and Opt.Fisch_IslandSel.Value or ""]
-        if islandNote and i then
-            pcall(function() islandNote:SetText(IslandSaves[i.name] and "Saved spot: yes" or "Saved spot: none") end)
+    local function loadLocations()
+        local labels, map, nz, ns = Extra.locations()
+        locMap = map
+        local dd = Opt.Fisch_IslandSel
+        if dd then
+            dd:SetValues(labels)
+            if dd.Value == nil or map[dd.Value] == nil then dd:SetValue(labels[1]) end
         end
+        if zoneNote then pcall(function() zoneNote:SetText(string.format("Remembered: %d zones, %d spots", nz, ns)) end) end
+        refreshNote()
     end
-    isl:AddDropdown("Fisch_IslandSel", {
-        Text = "Island", Values = islandNames, Default = 1,
-        Callback = function() refreshIslandNote() end,
-    })
+    do
+        local labels, map = Extra.locations()
+        locMap = map
+        isl:AddDropdown("Fisch_IslandSel", {
+            Text = "Location", Values = labels, Default = 1, Searchable = true,
+            Callback = function() refreshNote() end,
+        })
+    end
     islandNote = isl:AddLabel("Saved spot: none", true)
-    refreshIslandNote()
+    refreshNote()
     addButton(isl, "Teleport", function()
-        local i = islandByName[Opt.Fisch_IslandSel.Value]
-        if i then islandTeleport(i) end
+        local e = locMap[Opt.Fisch_IslandSel.Value]
+        if not e then return end
+        if e.kind == "island" then islandTeleport(e.isl) else zoneTeleport(e.name) end
     end)
     addButton(isl, "Save My Spot For This Island", function()
-        local i = islandByName[Opt.Fisch_IslandSel.Value]
-        if i then recordIsland(i) refreshIslandNote() end
+        local e = locMap[Opt.Fisch_IslandSel.Value]
+        if e and e.kind == "island" then recordIsland(e.isl) refreshNote() else log("pick an island, not a zone, to save a spot") end
     end)
     isl:AddDivider()
     isl:AddLabel("The server list and hop only answer in the trade plaza.", true)
@@ -4478,36 +4592,12 @@ local function buildUI()
     addButton(isl, "Hop To Random Server", function() hopRandomServer() end)
 
     local zones = Tabs.Move:AddRightGroupbox("Fishing zones")
-    zones:AddLabel("New zones are added automatically when you go near them and are remembered between runs.", true)
+    zones:AddLabel("Zones are teleport targets in the Locations list. These settings apply to them.", true)
     addToggle(zones, "ZoneBoat", "Go by boat", "Spawns your boat and drives it to the zone.")
-    local zoneNote = zones:AddLabel("Remembered: none yet", true)
-    zones:AddDropdown("Fisch_ZoneSel", { Text = "Zone", Values = { "(no zones yet)" }, Default = 1 })
-    local function rebuildZones()
-        local byName, names = collectZones()
-        if not byName then
-            log("zones: Workspace." .. Cfg.Zones.path .. " not found")
-            return
-        end
-        local spots = 0
-        for _, rec in pairs(byName) do spots += #rec.parts end
-        local list = {}
-        for _, zn in ipairs(names) do list[#list + 1] = zn end
-        pcall(function() zoneNote:SetText(string.format("Remembered: %d zones, %d spots", #list, spots)) end)
-        if #list == 0 then list[1] = "(no zones yet)" end
-        local dd = Opt.Fisch_ZoneSel
-        if dd then
-            dd:SetValues(list)
-            if dd.Value == nil then dd:SetValue(list[1]) end
-        end
-        log("zones: " .. #names .. " remembered")
-    end
-    zoneListHook = rebuildZones
-    addButton(zones, "Go To Zone", function()
-        local zn = Opt.Fisch_ZoneSel.Value
-        if zn and zn ~= "(no zones yet)" then zoneTeleport(zn) end
-    end)
-    addButton(zones, "Refresh Zones", function() rebuildZones() end)
-    rebuildZones()
+    zoneNote = zones:AddLabel("Remembered: none yet", true)
+    zoneListHook = loadLocations
+    addButton(zones, "Refresh Zones", function() loadLocations() end)
+    loadLocations()
     zones:AddDivider()
     addButton(zones, "Save Spot", function() saveSpot() end)
     addButton(zones, "Go To Saved Spot", function() gotoSpot() end)
@@ -4599,7 +4689,7 @@ local function buildUI()
 
     -- the hub's own Settings tab (menu keybind, theme, config manager); dropdown picks are not worth saving
     Abysall.SavePath = "Fisch/Game"
-    SaveManager:SetIgnoreIndexes({ "Fisch_IslandSel", "Fisch_ZoneSel" })
+    SaveManager:SetIgnoreIndexes({ "Fisch_IslandSel" })
     Abysall.Interface.ApplySettingsTab(Window)
 
     pcall(function()
@@ -4692,7 +4782,8 @@ task.spawn(function()
         pcall(applyFps)
         pcall(applySpeed)
         pcall(applyFly)
-        pcall(Extra.applyWorld)
+        local okW, errW = pcall(Extra.applyWorld)
+        if not okW and not Extra.worldErr then Extra.worldErr = true log("world features failed: " .. tostring(errW)) end
         RunService.Stepped:Wait()
     end
     State.FreezeChar, State.NoClip, State.FPSBoost = false, false, false
@@ -4708,7 +4799,7 @@ end)
 -- reel loop. The reel bar is visible and static for a while before the fish bites, so "live" means the fish has moved.
 -- At the live moment the session table is found once (when Instant Reel, Reel Snap or a session tweak needs it, or a dump is armed).
 -- Reel Snap decides keep or snap from the fish name and weight; a snap ends the reel with win = false.
--- Instant Reel = the controller plays the bar until the reel is live for Cfg.Instant.delaySecs, then the game's own
+-- Instant Reel = the controller plays the bar until the fish has moved (Cfg.Instant.minLiveSecs, 0 by default), then the game's own
 -- EndMinigame(session, win) is called once. If the bar is still open Cfg.Instant.waitSecs after that, the controller takes over.
 -- When the bar closes, castPending is set so the cast loop recasts after Cfg.Cast.afterCatchSecs.
 local reelFirstX = nil
@@ -4731,6 +4822,7 @@ task.spawn(function()
             if not reelWasActive then
                 Extra.barShownAt = os.clock()
                 Extra.noLiveWarned = false
+                Extra.sessTries, Extra.sessTry, Extra.sessSearching = 0, 0, false
                 if State.InstantReel then trace("reel bar up, waiting for the fish to move") end
             end
             reelWasActive = true
@@ -4742,11 +4834,27 @@ task.spawn(function()
                 trace(string.format("bar up 6s, fish never counted as live. fish object=%s fx=%s first=%s",
                     tostring(fishObj ~= nil), tostring(reelFishX()), tostring(reelFirstX)))
             end
+            if Cfg.Instant.earlySearch and needSession() and reelSession == nil and not Extra.sessSearching
+                and (Extra.sessTries or 0) < 6 and os.clock() - (Extra.sessTry or 0) > 0.4 then
+                Extra.sessSearching, Extra.sessTry = true, os.clock()
+                Extra.sessTries = (Extra.sessTries or 0) + 1
+                local myReel = Extra.reelId or 0
+                task.spawn(function()
+                    local s = findReelSession(Extra.lastSession)
+                    if s and reelSession == nil and (Extra.reelId or 0) == myReel then
+                        reelSession = s
+                        if State.InstantReel then
+                            trace(string.format("session ready %.2f s after the bar showed", os.clock() - (Extra.barShownAt or os.clock())))
+                        end
+                    end
+                    Extra.sessSearching = false
+                end)
+            end
             local fx = reelFishX()
             if fx and reelFirstX == nil then reelFirstX = fx end
             if reelLiveAt == nil and fx and reelFirstX and math.abs(fx - reelFirstX) > Cfg.Instant.liveMovePx then
                 reelLiveAt = os.clock()
-                if State.InstantReel then trace("fish moved, reel live; finish in " .. Cfg.Instant.delaySecs .. " s") end
+                if State.InstantReel then trace(string.format("fish moved, reel live (%.2f s after the bar), session %s", os.clock() - (Extra.barShownAt or os.clock()), reelSession and "ready" or "not yet")) end
                 if Scan.dumpArmedAt then
                     Scan.dumpArmedAt = nil
                     runSessionDump()
@@ -4754,7 +4862,13 @@ task.spawn(function()
                 if needSession() then
                     task.spawn(function()
                         -- searched at the live moment only (the verified way): an earlier scan can pick up a leftover table of the last reel
-                        local s, why = findReelSession()
+                        local s, why = reelSession, nil
+                        for attempt = 1, 4 do
+                            if s then break end
+                            s, why = findReelSession(Extra.lastSession)
+                            if not s and attempt < 4 then task.wait(0.4) end
+                            if not reelWasActive then return end
+                        end
                         reelSession = s
                         if not s then
                             log("reel session NOT found: " .. tostring(why))
@@ -4780,10 +4894,11 @@ task.spawn(function()
             reelIsLive = reelLiveAt ~= nil
             if reelSession then pcall(applyReelTick, reelSession) end
             if State.InstantReel then
-                if reelLiveAt and instantFiredAt == nil and os.clock() - reelLiveAt >= Cfg.Instant.delaySecs
+                if reelLiveAt and instantFiredAt == nil and os.clock() - reelLiveAt >= Cfg.Instant.minLiveSecs
                     and (reelSession ~= nil or os.clock() - reelLiveAt > 3) then
                     instantFiredAt = os.clock()
                     local s = reelSession
+                    trace(string.format("finishing %.2f s after the fish moved", os.clock() - reelLiveAt))
                     if not s then trace("firing without a session table (3s timeout)") end
                     task.spawn(function()
                         local ok, res = pcall(doInstantReel, s)
@@ -4807,6 +4922,7 @@ task.spawn(function()
                 Extra.reelId = (Extra.reelId or 0) + 1
                 Extra.sessSearching = false
                 if instantFiredAt ~= nil then task.delay(0.6, Extra.restoreControls) end
+                Extra.lastSession = reelSession or Extra.lastSession
                 reelEndedAt = os.clock()
                 castPending = true
                 lineOut = false
