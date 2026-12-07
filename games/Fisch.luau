@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261206002
+-- AMR_BUILD: 20261207002
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261206002
+shared.AMRFischBuild = 20261207002
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -139,7 +139,7 @@ local Cfg = {
         module     = "client.legacyControllers.ReelController",
         win        = true,
         liveMovePx = 2,
-        delaySecs  = 0.0,   -- was 2.0; the finish now waits only for the session table (found while the bar is still static)
+        delaySecs  = 2.0,   -- 2.0 is the value verified to land a catch (2026-12-02); 0.0 was never verified
         failPct    = 0,
         waitSecs   = 1.5,
     },
@@ -507,6 +507,11 @@ end
 
 --==================== HELPERS ====================
 local function log(msg) print("[AMR Fisch] " .. msg) end
+-- trace: log plus an on-screen Library notification, so it is visible without the console open.
+local function trace(msg)
+    print("[AMR Fisch] " .. msg)
+    pcall(function() Library:Notify({ Title = "Instant Reel", Description = msg, Time = 4 }) end)
+end
 
 -- One live copy at a time: a new run retires the previous one (its loops stop, its panel is destroyed).
 local Run = { alive = true, gui = nil }
@@ -4723,33 +4728,34 @@ task.spawn(function()
             log("session dump: no live reel within " .. Cfg.Scan.dumpWaitSecs .. " seconds, disarmed, nothing dumped")
         end
         if reelActive() then
+            if not reelWasActive then
+                Extra.barShownAt = os.clock()
+                Extra.noLiveWarned = false
+                if State.InstantReel then trace("reel bar up, waiting for the fish to move") end
+            end
             reelWasActive = true
-            if needSession() and reelSession == nil and not Extra.sessSearching and os.clock() - (Extra.sessTry or 0) > 0.6 then
-                -- getgc is slow (about a second): start it as soon as the bar shows, not when the fish bites
-                Extra.sessSearching, Extra.sessTry = true, os.clock()
-                local myReel = Extra.reelId or 0
-                task.spawn(function()
-                    local s = findReelSession()
-                    if s and reelSession == nil and (Extra.reelId or 0) == myReel then reelSession = s end
-                    Extra.sessSearching = false
-                end)
+            if State.InstantReel and reelLiveAt == nil and not Extra.noLiveWarned
+                and os.clock() - (Extra.barShownAt or os.clock()) > 6 then
+                Extra.noLiveWarned = true
+                local bar = reelBar()
+                local fishObj = bar and bar:FindFirstChild(Cfg.Gui.reelFish)
+                trace(string.format("bar up 6s, fish never counted as live. fish object=%s fx=%s first=%s",
+                    tostring(fishObj ~= nil), tostring(reelFishX()), tostring(reelFirstX)))
             end
             local fx = reelFishX()
             if fx and reelFirstX == nil then reelFirstX = fx end
             if reelLiveAt == nil and fx and reelFirstX and math.abs(fx - reelFirstX) > Cfg.Instant.liveMovePx then
                 reelLiveAt = os.clock()
-                if Cfg.Reel.debug then log("reel live: the fish started moving") end
+                if State.InstantReel then trace("fish moved, reel live; finish in " .. Cfg.Instant.delaySecs .. " s") end
                 if Scan.dumpArmedAt then
                     Scan.dumpArmedAt = nil
                     runSessionDump()
                 end
                 if needSession() then
                     task.spawn(function()
-                        local s, why = reelSession, nil
-                        if not s then
-                            s, why = findReelSession()
-                            reelSession = s
-                        end
+                        -- searched at the live moment only (the verified way): an earlier scan can pick up a leftover table of the last reel
+                        local s, why = findReelSession()
+                        reelSession = s
                         if not s then
                             log("reel session NOT found: " .. tostring(why))
                             return
@@ -4778,7 +4784,11 @@ task.spawn(function()
                     and (reelSession ~= nil or os.clock() - reelLiveAt > 3) then
                     instantFiredAt = os.clock()
                     local s = reelSession
-                    task.spawn(function() pcall(doInstantReel, s) end)
+                    if not s then trace("firing without a session table (3s timeout)") end
+                    task.spawn(function()
+                        local ok, res = pcall(doInstantReel, s)
+                        trace("EndMinigame call: pcall=" .. tostring(ok) .. " result=" .. tostring(res))
+                    end)
                 end
                 if instantFiredAt ~= nil and os.clock() - instantFiredAt < Cfg.Instant.waitSecs then
                     pcall(setReelHold, false)
