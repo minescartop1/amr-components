@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261207003
+-- AMR_BUILD: 20261207005
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261207003
+shared.AMRFischBuild = 20261207005
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -140,7 +140,9 @@ local Cfg = {
     Instant = {
         module     = "client.legacyControllers.ReelController",
         win        = true,
-        liveMovePx = 0.1,   -- the static fish x does not change at all, so any real change is the fish moving (was 2)
+        liveMovePx = 0.05,  -- px, measured relative to the bar: the static fish and player bar do not change at all, so any change is a move
+        settleSecs = 0.25,  -- right after the bar shows it may still slide in: the baseline is retaken during this time
+        triggerOnPlayerBar = true,   -- the player's own bar moving counts as live too, like the fish
         minLiveSecs = 0,
         earlySearch = true,
         failPct    = 0,
@@ -509,16 +511,45 @@ do
 end
 
 --==================== HELPERS ====================
-local function log(msg) print("[AMR Fisch] " .. msg) end
--- trace: log plus an on-screen Library notification, so it is visible without the console open.
-local function trace(msg)
-    print("[AMR Fisch] " .. msg)
-    pcall(function() Library:Notify({ Title = "Instant Reel", Description = msg, Time = 4 }) end)
+local Extra = {}   -- later features live in this one table: the executor allows only 200 top-level locals in a script
+
+-- Logs live in memory and are shown in the Dev tab (nothing is printed to the console unless Dev > "Also print to the console" is on).
+-- A message goes to All and to the category its text belongs to; messages that look like failures also go to Errors.
+Extra.logCats = { "All", "Instant", "Reel", "Move", "Money", "Errors" }
+Extra.logs = {}
+for _, c in ipairs(Extra.logCats) do Extra.logs[c] = {} end
+Extra.logVersion = 0
+Extra.logPrint = false
+local function logPush(cat, line)
+    local list = Extra.logs[cat]
+    list[#list + 1] = line
+    if #list > 300 then table.remove(list, 1) end
 end
+local function logHas(l, words)
+    for _, w in ipairs(words) do if string.find(l, w, 1, true) then return true end end
+    return false
+end
+local function log(msg, cat)
+    msg = tostring(msg)
+    local l = string.lower(msg)
+    local line = os.date("%H:%M:%S") .. " " .. msg
+    if not cat then
+        if logHas(l, { "instant" }) then cat = "Instant"
+        elseif logHas(l, { "teleport", "zone", "island", "landed", "boat", "spot", "ground", "[serverlist]" }) then cat = "Move"
+        elseif logHas(l, { "buy", "sell", "appraise", "favourite", "rod", "bait", "daily", "shop", "merchant", "[appraiser]" }) then cat = "Money"
+        elseif logHas(l, { "reel", "session", "snap", "fill bar", "progress", "shake", "cast", "fish", "[sessiondump]" }) then cat = "Reel" end
+    end
+    logPush("All", line)
+    if cat and cat ~= "All" then logPush(cat, line) end
+    if cat ~= "Errors" and logHas(l, { "failed", "error", "not found", "rejected", "no answer", "could not", "cannot" }) then logPush("Errors", line) end
+    Extra.logVersion = Extra.logVersion + 1
+    if Extra.logPrint then print("[AMR Fisch] " .. msg) end
+end
+-- trace: the Instant category (timings of every instant catch)
+local function trace(msg) log(msg, "Instant") end
 
 -- One live copy at a time: a new run retires the previous one (its loops stop, its panel is destroyed).
 local Run = { alive = true, gui = nil }
-local Extra = {}   -- later features live in this one table: the executor allows only 200 top-level locals in a script
 do
     local env = (getgenv and getgenv()) or _G
     local prev = env.__AMRFisch
@@ -973,23 +1004,18 @@ local function findReelSession(exclude)
     if not getgc then return nil, "this executor has no getgc" end
     local ok, objs = pcall(getgc, true)
     if not ok or type(objs) ~= "table" then return nil, "getgc failed: " .. tostring(objs) end
-    local fresh, any, count = nil, nil, 0
+    local found, count = nil, 0
     for _, t in ipairs(objs) do
         if type(t) == "table" and t ~= exclude
             and rawget(t, "active") == true
             and type(rawget(t, "progress")) == "number"
             and rawget(t, "BuildEndingData") ~= nil then
             count += 1
-            any = any or t
-            -- a running reel is between empty and full (the logs show new sessions start near 26-27); a finished one that is still in
-            -- memory sits at an end value. NOT verified for every case, so it only decides the preference.
-            local p = rawget(t, "progress")
-            if not fresh and p > 0 and p < 100 then fresh = t end
+            if not found then found = t end
         end
     end
-    local found = fresh or any
     if not found then return nil, "no table with active, progress and BuildEndingData" end
-    if count > 1 then log("reel session scan: " .. count .. " candidates, using " .. (fresh and "the first mid-reel one" or "the first")) end
+    if count > 1 then log("reel session scan: " .. count .. " candidates, using the first (the previous reel's table is skipped)") end
     return found
 end
 
@@ -1567,7 +1593,7 @@ local function runRemoteMap()
                         fileLines[#fileLines + 1] = line
                         if mapMatchesFilter(s:GetFullName(), names) then
                             shown += 1
-                            print("[remotemap] " .. line)
+                            log("[remotemap] " .. line)
                         end
                     end
                     local ln, perScript = 0, 0
@@ -1664,7 +1690,7 @@ local function runCallsiteRead()
                 end
                 for i, l in ipairs(block) do
                     fileLines[#fileLines + 1] = l
-                    if i <= Cfg.Scan.printLines then print("[callsites] " .. l) end
+                    if i <= Cfg.Scan.printLines then log("[callsites] " .. l) end
                 end
                 task.wait()
             end
@@ -1728,7 +1754,7 @@ local function runDialogDump()
             end
             log(string.format("dialog dump: %d nodes with callback choices, %d lines", nodes, #lines))
             for i, l in ipairs(lines) do
-                if i <= Cfg.Scan.printLines then print("[dialognodes] " .. l) end
+                if i <= Cfg.Scan.printLines then log("[dialognodes] " .. l) end
             end
             if writefile then
                 local wok, werr = pcall(writefile, Cfg.Scan.dialogFile, table.concat(lines, "\n"))
@@ -1772,7 +1798,7 @@ local function runLocateRemotes()
             local line = results[i] or string.format("%s %s -> NO ANSWER within %d s", rec[1], rec[2], Cfg.Net.waitSecs)
             if results[i] then answered += 1 end
             lines[#lines + 1] = line
-            print("[remotes] " .. line)
+            log("[remotes] " .. line)
         end
         log(string.format("locate remotes: %d of %d answered through Net", answered, total))
         if writefile then
@@ -1847,7 +1873,7 @@ local function runSessionDump()
                     changed += 1
                     lines[#lines + 1] = e.name .. " | " .. tostring(before) .. " -> " .. e.text
                     if changed <= Cfg.Scan.printChanged then
-                        print("[sessiondump] changed " .. e.name .. ": " .. tostring(before) .. " -> " .. e.text)
+                        log("[sessiondump] changed " .. e.name .. ": " .. tostring(before) .. " -> " .. e.text)
                     end
                 end
             end
@@ -1914,7 +1940,7 @@ local function runServerList()
         local lines = {}
         for i, e in ipairs(out) do
             lines[#lines + 1] = e.name .. " | " .. e.text
-            if i <= Cfg.Server.printRows then print("[serverlist] " .. e.name .. " | " .. e.text) end
+            if i <= Cfg.Server.printRows then log("[serverlist] " .. e.name .. " | " .. e.text) end
         end
         if writefile then
             local wok, werr = pcall(writefile, Cfg.Server.listFile, table.concat(lines, "\n"))
@@ -3888,7 +3914,7 @@ local function probeAppraiserDialog(model)
         lines[#lines + 1] = "getgc is not available: " .. tostring(objs)
     end
     for i, l in ipairs(lines) do
-        if i <= A.printLines then print("[appraiser] " .. l) end
+        if i <= A.printLines then log("[appraiser] " .. l) end
     end
     log("appraise trip: probe wrote " .. #lines .. " lines")
     if writefile then
@@ -4404,6 +4430,7 @@ local function buildUI()
         Char  = Window:AddTab("Character", "user"),
         Info  = Window:AddTab("Info", "info"),
         Scan  = Window:AddTab("Scan", "search"),
+        Dev   = Window:AddTab("Dev", "terminal"),
     }
 
     -- widget helpers: every control writes straight into State / Cfg, and the hub's SaveManager (Settings > Configuration) saves and
@@ -4673,6 +4700,71 @@ local function buildUI()
         function() return Extra.probeRodName or "" end, function(v) Extra.probeRodName = string.sub(v, 1, 60) end)
     addButton(npcs, "Probe View (teleports)", function() Extra.probeView(Extra.probeRodName or "") end)
 
+    -- DEV -------------------------------------------------------------------------------
+    local logBox = Tabs.Dev:AddLeftGroupbox("Logs")
+    local logLabel = nil
+    local shownVersion, shownCat = -1, ""
+    local function selectedCat()
+        local dd = Opt.Fisch_LogCat
+        return dd and dd.Value or "All"
+    end
+    local function linesOf(cat, last)
+        local list = Extra.logs[cat] or Extra.logs.All
+        local from = math.max(1, #list - last + 1)
+        local out = {}
+        for i = from, #list do out[#out + 1] = list[i] end
+        return table.concat(out, "\n")
+    end
+    local function clipboardFn()
+        local Env = (getgenv and getgenv()) or {}
+        return Env.setclipboard or Env.toclipboard
+    end
+    logBox:AddDropdown("Fisch_LogCat", { Text = "Category", Values = Extra.logCats, Default = 1,
+        Callback = function() shownVersion = -1 end })
+    logBox:AddToggle("Fisch_LogPrint", { Text = "Also print to the console", Default = false,
+        Callback = function(v) Extra.logPrint = v and true or false end })
+    addButton(logBox, "Copy This Category", function()
+        local cat = selectedCat()
+        local clip = clipboardFn()
+        local text = table.concat(Extra.logs[cat] or {}, "\n")
+        if clip then
+            clip(text)
+            log("dev: copied " .. #(Extra.logs[cat] or {}) .. " lines of " .. cat .. " to the clipboard")
+        else
+            log("dev: this executor has no clipboard function, use Save To File")
+        end
+    end)
+    addButton(logBox, "Save To File", function()
+        local cat = selectedCat()
+        if writefile then
+            writefile("dev_log_" .. string.lower(cat) .. ".txt", table.concat(Extra.logs[cat] or {}, "\n"))
+            log("dev: saved " .. cat .. " to AMR/Fisch/dev_log_" .. string.lower(cat) .. ".txt")
+        end
+    end)
+    addButton(logBox, "Clear All Logs", function()
+        for _, c in ipairs(Extra.logCats) do Extra.logs[c] = {} end
+        Extra.instTotal, Extra.instOk, Extra.istat = 0, 0, {}
+        Extra.logVersion = Extra.logVersion + 1
+    end)
+    logLabel = logBox:AddLabel("no log lines yet", true)
+
+    local instBox = Tabs.Dev:AddRightGroupbox("Instant catch")
+    local instSummary = instBox:AddLabel("no reel yet", true)
+    local instLog = instBox:AddLabel("no instant lines yet", true)
+    addButton(instBox, "Copy Instant Log", function()
+        local clip = clipboardFn()
+        if clip then clip(table.concat(Extra.logs.Instant, "\n")) log("dev: copied the Instant log") end
+    end)
+
+    local function instantSummary()
+        local s = Extra.istat or {}
+        local function d(a, b) return (a and b) and string.format("%.2f s", b - a) or "-" end
+        return string.format("Last reel: bar to move %s (%s), move to finish call %s, session %s\nFinish result: %s | Instant catches ok: %d of %d",
+            d(s.barAt, s.moveAt), tostring(s.why or "-"), d(s.moveAt, s.fireAt),
+            s.sessAt and ("ready " .. d(s.barAt, s.sessAt) .. " after the bar") or "not early",
+            s.fireAt and (tostring(s.ok) .. " / " .. tostring(s.res)) or "-", Extra.instOk or 0, Extra.instTotal or 0)
+    end
+
     -- live status line + cleanup ---------------------------------------------------------
     task.spawn(function()
         while Run.alive do
@@ -4680,6 +4772,17 @@ local function buildUI()
             pcall(function()
                 statusLabel:SetText(text)
                 if histShown then histLabel:SetText(historyText()) end
+            end)
+            pcall(function()
+                local cat = selectedCat()
+                if shownVersion ~= Extra.logVersion or shownCat ~= cat then
+                    shownVersion, shownCat = Extra.logVersion, cat
+                    local body = linesOf(cat, 40)
+                    logLabel:SetText(body ~= "" and body or "no log lines yet")
+                    local ib = linesOf("Instant", 25)
+                    instLog:SetText(ib ~= "" and ib or "no instant lines yet")
+                end
+                instSummary:SetText(instantSummary())
             end)
             task.wait(0.5)
         end
@@ -4689,7 +4792,7 @@ local function buildUI()
 
     -- the hub's own Settings tab (menu keybind, theme, config manager); dropdown picks are not worth saving
     Abysall.SavePath = "Fisch/Game"
-    SaveManager:SetIgnoreIndexes({ "Fisch_IslandSel" })
+    SaveManager:SetIgnoreIndexes({ "Fisch_IslandSel", "Fisch_LogCat" })
     Abysall.Interface.ApplySettingsTab(Window)
 
     pcall(function()
@@ -4799,17 +4902,144 @@ end)
 -- reel loop. The reel bar is visible and static for a while before the fish bites, so "live" means the fish has moved.
 -- At the live moment the session table is found once (when Instant Reel, Reel Snap or a session tweak needs it, or a dump is armed).
 -- Reel Snap decides keep or snap from the fish name and weight; a snap ends the reel with win = false.
--- Instant Reel = the controller plays the bar until the fish has moved (Cfg.Instant.minLiveSecs, 0 by default), then the game's own
--- EndMinigame(session, win) is called once. If the bar is still open Cfg.Instant.waitSecs after that, the controller takes over.
+-- Instant Reel = nothing is played; the moment the fish or the player bar moves (property-changed signals, checked again every frame) the
+-- game's own EndMinigame(session, win) is called once, with the session table already found while the bar was static. If the bar is
+-- still open Cfg.Instant.waitSecs after that (or the session is missing after 0.6 s), the controller takes over.
 -- When the bar closes, castPending is set so the cast loop recasts after Cfg.Cast.afterCatchSecs.
-local reelFirstX = nil
+local reelFirstX = nil   -- fish x relative to the bar (baseline), nil until the bar has settled
+local reelFirstP = nil   -- player bar x relative to the bar (baseline)
 local reelLiveAt = nil
 local instantFiredAt = nil
 local reelSession = nil
 local reelWasActive = false
+Extra.istat = {}
+Extra.motionConns = {}
 
 local function needSession()
     return State.InstantReel or State.ReelSnap or State.FreezeFish or State.NoFail or State.FillBar or State.ProgMod
+end
+
+-- fish and player bar x relative to the bar: a slide or resize of the whole bar does not change them
+local function barSample()
+    local bar = reelBar()
+    if not guiShowing(bar) then return nil end
+    local fish = bar:FindFirstChild(Cfg.Gui.reelFish)
+    local ply = bar:FindFirstChild(Cfg.Gui.reelPlayer)
+    if not (fish and ply and fish:IsA("GuiObject") and ply:IsA("GuiObject")) then return nil end
+    local bx = bar.AbsolutePosition.X
+    local fx = fish.AbsolutePosition.X + fish.AbsoluteSize.X / 2 - bx
+    local px = ply.AbsolutePosition.X + ply.AbsoluteSize.X / 2 - bx
+    if fx ~= fx or px ~= px then return nil end
+    return fx, px
+end
+
+-- The finish. Called from the move detection, from the session search and from the loop, so whichever comes last fires it at once.
+function Extra.tryFire()
+    if not State.InstantReel or reelLiveAt == nil or instantFiredAt ~= nil then return end
+    local now = os.clock()
+    if now - reelLiveAt < Cfg.Instant.minLiveSecs then return end
+    if State.ReelSnap and not Extra.snapDone then return end        -- Reel Snap decides keep or snap first
+    if reelSession == nil and now - reelLiveAt <= 3 then return end   -- wait for the session table, 3 s at most
+    instantFiredAt = now
+    local s = reelSession
+    local ist = Extra.istat
+    ist.fireAt = now
+    trace(string.format("finishing %.3f s after the move, session %s", now - reelLiveAt, s and "in hand" or "MISSING (3 s timeout)"))
+    task.spawn(function()
+        local ok, res = pcall(doInstantReel, s)
+        ist.ok, ist.res = ok, res
+        Extra.instTotal = (Extra.instTotal or 0) + 1
+        if ok and res == true then Extra.instOk = (Extra.instOk or 0) + 1 end
+        trace("EndMinigame call: pcall=" .. tostring(ok) .. " result=" .. tostring(res))
+    end)
+end
+
+-- The reel just became live (the fish or the player bar moved).
+local function goLive(why)
+    if reelLiveAt ~= nil or not reelWasActive then return end
+    reelLiveAt = os.clock()
+    reelIsLive = true
+    local ist = Extra.istat
+    ist.moveAt, ist.why = reelLiveAt, why
+    if State.InstantReel then
+        trace(string.format("%s moved, reel live %.2f s after the bar showed, session %s", why, reelLiveAt - (Extra.barShownAt or reelLiveAt),
+            reelSession and "ready" or "not yet"))
+    end
+    Extra.tryFire()
+    if Scan.dumpArmedAt then
+        Scan.dumpArmedAt = nil
+        runSessionDump()
+    end
+    if needSession() then
+        task.spawn(function()
+            local s, why2 = reelSession, nil
+            for attempt = 1, 4 do
+                if s then break end
+                -- the previous reel's table is skipped, except on the last try: if the game reuses one table for every reel it is the right one
+                s, why2 = findReelSession(attempt < 4 and Extra.lastSession or nil)
+                if not s and attempt < 4 then task.wait(0.4) end
+                if not reelWasActive then return end
+            end
+            reelSession = s
+            if not s then
+                log("reel session NOT found: " .. tostring(why2))
+                Extra.snapDone = true
+                return
+            end
+            log("reel session found")
+            pcall(applyReelOnce, s)
+            if State.ReelSnap then
+                local keep, desc = snapVerdict(s)
+                if keep == nil then
+                    log("reel snap: " .. desc .. ", nothing snapped")
+                elseif keep then
+                    log("reel snap: keep " .. desc)
+                else
+                    log("reel snap: snap " .. desc)
+                    instantFiredAt = os.clock()
+                    pcall(endReel, s, false, "reel snap")
+                end
+            end
+            Extra.snapDone = true
+            Extra.tryFire()
+        end)
+    end
+end
+
+-- Any change of the fish or player bar position is checked at once (the signals fire in the same frame as the change); the loop
+-- checks again every frame as a backup. While the bar is settling the baseline just follows the current position.
+function Extra.checkMotion()
+    if reelLiveAt ~= nil or not reelWasActive then return end
+    local fx, px = barSample()
+    if not fx then return end
+    if reelFirstX == nil or os.clock() < (Extra.settledAt or 0) then
+        reelFirstX, reelFirstP = fx, px
+        return
+    end
+    local eps = Cfg.Instant.liveMovePx
+    if math.abs(fx - reelFirstX) > eps then
+        goLive("fish")
+    elseif Cfg.Instant.triggerOnPlayerBar and math.abs(px - reelFirstP) > eps then
+        goLive("player bar")
+    end
+end
+
+function Extra.disconnectMotion()
+    for _, c in ipairs(Extra.motionConns) do pcall(function() c:Disconnect() end) end
+    Extra.motionConns = {}
+end
+
+function Extra.connectMotion()
+    Extra.disconnectMotion()
+    local bar = reelBar()
+    if not bar then return end
+    for _, nm in ipairs({ Cfg.Gui.reelFish, Cfg.Gui.reelPlayer }) do
+        local o = bar:FindFirstChild(nm)
+        if o and o:IsA("GuiObject") then
+            local okc, conn = pcall(function() return o:GetPropertyChangedSignal("AbsolutePosition"):Connect(Extra.checkMotion) end)
+            if okc and conn then Extra.motionConns[#Extra.motionConns + 1] = conn end
+        end
+    end
 end
 
 task.spawn(function()
@@ -4820,19 +5050,21 @@ task.spawn(function()
         end
         if reelActive() then
             if not reelWasActive then
+                reelWasActive = true
                 Extra.barShownAt = os.clock()
-                Extra.noLiveWarned = false
+                Extra.settledAt = Extra.barShownAt + Cfg.Instant.settleSecs
+                Extra.noLiveWarned, Extra.snapDone = false, false
                 Extra.sessTries, Extra.sessTry, Extra.sessSearching = 0, 0, false
-                if State.InstantReel then trace("reel bar up, waiting for the fish to move") end
+                Extra.istat = { barAt = Extra.barShownAt }
+                Extra.connectMotion()
+                if State.InstantReel then trace("reel bar up, waiting for the fish or the bar to move") end
             end
-            reelWasActive = true
             if State.InstantReel and reelLiveAt == nil and not Extra.noLiveWarned
                 and os.clock() - (Extra.barShownAt or os.clock()) > 6 then
                 Extra.noLiveWarned = true
-                local bar = reelBar()
-                local fishObj = bar and bar:FindFirstChild(Cfg.Gui.reelFish)
-                trace(string.format("bar up 6s, fish never counted as live. fish object=%s fx=%s first=%s",
-                    tostring(fishObj ~= nil), tostring(reelFishX()), tostring(reelFirstX)))
+                local fx, px = barSample()
+                trace(string.format("bar up 6 s and nothing moved. fish=%s bar=%s baseline fish=%s bar=%s",
+                    tostring(fx), tostring(px), tostring(reelFirstX), tostring(reelFirstP)))
             end
             if Cfg.Instant.earlySearch and needSession() and reelSession == nil and not Extra.sessSearching
                 and (Extra.sessTries or 0) < 6 and os.clock() - (Extra.sessTry or 0) > 0.4 then
@@ -4843,73 +5075,24 @@ task.spawn(function()
                     local s = findReelSession(Extra.lastSession)
                     if s and reelSession == nil and (Extra.reelId or 0) == myReel then
                         reelSession = s
+                        Extra.istat.sessAt = os.clock()
                         if State.InstantReel then
                             trace(string.format("session ready %.2f s after the bar showed", os.clock() - (Extra.barShownAt or os.clock())))
                         end
+                        Extra.tryFire()
                     end
                     Extra.sessSearching = false
                 end)
             end
-            local fx = reelFishX()
-            if fx and reelFirstX == nil then reelFirstX = fx end
-            if reelLiveAt == nil and fx and reelFirstX and math.abs(fx - reelFirstX) > Cfg.Instant.liveMovePx then
-                reelLiveAt = os.clock()
-                if State.InstantReel then trace(string.format("fish moved, reel live (%.2f s after the bar), session %s", os.clock() - (Extra.barShownAt or os.clock()), reelSession and "ready" or "not yet")) end
-                if Scan.dumpArmedAt then
-                    Scan.dumpArmedAt = nil
-                    runSessionDump()
-                end
-                if needSession() then
-                    task.spawn(function()
-                        -- searched at the live moment only (the verified way): an earlier scan can pick up a leftover table of the last reel
-                        local s, why = reelSession, nil
-                        for attempt = 1, 4 do
-                            if s then break end
-                            s, why = findReelSession(Extra.lastSession)
-                            if not s and attempt < 4 then task.wait(0.4) end
-                            if not reelWasActive then return end
-                        end
-                        reelSession = s
-                        if not s then
-                            log("reel session NOT found: " .. tostring(why))
-                            return
-                        end
-                        log("reel session found")
-                        pcall(applyReelOnce, s)
-                        if State.ReelSnap then
-                            local keep, desc = snapVerdict(s)
-                            if keep == nil then
-                                log("reel snap: " .. desc .. ", nothing snapped")
-                            elseif keep then
-                                log("reel snap: keep " .. desc)
-                            else
-                                log("reel snap: snap " .. desc)
-                                instantFiredAt = os.clock()
-                                pcall(endReel, s, false, "reel snap")
-                            end
-                        end
-                    end)
-                end
-            end
+            Extra.checkMotion()
             reelIsLive = reelLiveAt ~= nil
             if reelSession then pcall(applyReelTick, reelSession) end
             if State.InstantReel then
-                if reelLiveAt and instantFiredAt == nil and os.clock() - reelLiveAt >= Cfg.Instant.minLiveSecs
-                    and (reelSession ~= nil or os.clock() - reelLiveAt > 3) then
-                    instantFiredAt = os.clock()
-                    local s = reelSession
-                    trace(string.format("finishing %.2f s after the fish moved", os.clock() - reelLiveAt))
-                    if not s then trace("firing without a session table (3s timeout)") end
-                    task.spawn(function()
-                        local ok, res = pcall(doInstantReel, s)
-                        trace("EndMinigame call: pcall=" .. tostring(ok) .. " result=" .. tostring(res))
-                    end)
-                end
-                if instantFiredAt ~= nil and os.clock() - instantFiredAt < Cfg.Instant.waitSecs then
-                    pcall(setReelHold, false)
-                else
-                    pcall(doReelStep)
-                end
+                Extra.tryFire()
+                local now = os.clock()
+                local backup = (instantFiredAt ~= nil and now - instantFiredAt >= Cfg.Instant.waitSecs)
+                    or (reelLiveAt ~= nil and reelSession == nil and now - reelLiveAt > 0.6)
+                if backup then pcall(doReelStep) else pcall(setReelHold, false) end
             elseif State.AutoReel then
                 pcall(doReelStep)
             else
@@ -4919,6 +5102,7 @@ task.spawn(function()
         else
             if reelWasActive then
                 reelWasActive = false
+                Extra.disconnectMotion()
                 Extra.reelId = (Extra.reelId or 0) + 1
                 Extra.sessSearching = false
                 if instantFiredAt ~= nil then task.delay(0.6, Extra.restoreControls) end
@@ -4928,13 +5112,14 @@ task.spawn(function()
                 lineOut = false
             end
             reelIsLive = false
-            reelFirstX, reelLiveAt, instantFiredAt, reelSession = nil, nil, nil, nil
+            reelFirstX, reelFirstP, reelLiveAt, instantFiredAt, reelSession = nil, nil, nil, nil, nil
             pcall(setReelHold, false)
             reelPrev = nil
         end
         RunService.Heartbeat:Wait()
     end
     pcall(setReelHold, false)
+    Extra.disconnectMotion()
 end)
 
 -- A pending trip owns the gap after the reel and before the next cast.
