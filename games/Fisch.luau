@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261207006
+-- AMR_BUILD: 20261207008
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261207006
+shared.AMRFischBuild = 20261207008
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -2194,7 +2194,7 @@ end
 
 -- Downward ray that skips the character and anything that cannot be stood on:
 -- non-collidable parts and everything under Workspace.zones / Workspace.active (zone volumes, markers).
-local function groundRay(x, topY, z)
+local function groundRay(x, topY, z, lowY, highY)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.IgnoreWater = false
@@ -2206,24 +2206,33 @@ local function groundRay(x, topY, z)
     local activeF = Workspace:FindFirstChild("active")
     local origin = Vector3.new(x, topY, z)
     local dir = Vector3.new(0, -Cfg.Teleport.rayLength, 0)
+    -- With a height window (lowY, highY) the surface inside the window wins: the highest standable hit between the two heights, so a
+    -- roof or overhang above the place is skipped and so is ground far below it. Without the window the first standable hit wins.
+    local first, inWindow = nil, nil
     for _ = 1, 12 do
         local hit = Workspace:Raycast(origin, dir, params)
-        if not hit then return nil end
+        if not hit then break end
         local inst = hit.Instance
         local ignorable = (not inst.CanCollide)
             or (zonesF ~= nil and inst:IsDescendantOf(zonesF))
             or (activeF ~= nil and inst:IsDescendantOf(activeF))
-        if not ignorable then return hit end
+        if not ignorable then
+            if not lowY then return hit end
+            first = first or hit
+            local y = hit.Position.Y
+            if not inWindow and y >= lowY and y <= highY then inWindow = hit end
+            if inWindow or y < lowY or inst:IsA("Terrain") then break end
+        end
         skip[#skip + 1] = inst
         params.FilterDescendantsInstances = skip
     end
-    return nil
+    return inWindow or first
 end
 
-local function waitForGround(x, topY, z, timeoutSecs)
+local function waitForGround(x, topY, z, timeoutSecs, lowY, highY)
     local t0, lastStream = os.clock(), -10
     while os.clock() - t0 < timeoutSecs do
-        local hit = groundRay(x, topY, z)
+        local hit = groundRay(x, topY, z, lowY, highY)
         if hit then return hit end
         -- ask the engine to load the map around the destination again every couple of seconds: a far island does not stream in
         -- by itself quickly enough, which is when the teleport used to give up and send you back
@@ -2808,7 +2817,9 @@ local function zoneTeleport(zoneName)
             pcall(function() LocalPlayer:RequestStreamAroundAsync(Vector3.new(target.X, target.Y, target.Z), 6) end)
             r.CFrame = CFrame.new(target.X, topY, target.Z)
             r.Anchored = true
-            local hit = waitForGround(target.X, topY, target.Z, Cfg.Teleport.groundWaitSecs)
+            -- land inside the zone volume: a fishing zone only counts when you stand in it (above it or under it you are outside)
+            local hit = waitForGround(target.X, topY, target.Z, Cfg.Teleport.groundWaitSecs,
+                target.Y - part.Size.Y / 2 - 20, target.Y + part.Size.Y / 2 + 20)
             if hit then
                 local use, note = hit, ""
                 if hit.Material == Enum.Material.Water then
@@ -4356,9 +4367,11 @@ function Extra.dumpGame()
     if Extra.dumping then log("game dump: already running") return end
     if not (decompile and writefile) then log("game dump: this executor needs decompile and writefile") return end
     Extra.dumping = true
+    log("game dump: started (decompile=" .. tostring(decompile ~= nil) .. ", writefile=" .. tostring(writefile ~= nil) .. ")")
     task.spawn(function()
         local ok, err = pcall(function()
             local function put(name, lines)
+                if #lines == 0 then lines = { "-- nothing was collected for this file, see Dev > Logs" } end
                 local text = table.concat(lines, "\n")
                 if #text > 1800000 then text = string.sub(text, 1, 1800000) .. "\n-- cut at 1.8 MB" end
                 local wok, werr = pcall(writefile, name, text)
@@ -4427,9 +4440,16 @@ function Extra.dumpGame()
             local kws = { "FishingRod/Cast", "Quest", "quest", "Angler", "Purchase", "Rod/Equip", "Daily" }
             local nameKeys = { "rod", "quest", "angler", "shop", "bait", "item", "npc", "dialog" }
             local hits, mods, modBytes = {}, {}, 0
+            local okCount, failCount, firstFail = 0, 0, nil
             for i, s in ipairs(scripts) do
                 if not Run.alive then return end
                 local dok, src = pcall(decompile, s)
+                if not (dok and type(src) == "string" and #src > 0) then
+                    failCount += 1
+                    firstFail = firstFail or (s:GetFullName() .. ": " .. tostring(src))
+                else
+                    okCount += 1
+                end
                 if dok and type(src) == "string" then
                     local lines = {}
                     for line in string.gmatch(src, "([^\n]*)\n?") do lines[#lines + 1] = line end
@@ -4473,12 +4493,141 @@ function Extra.dumpGame()
                     if i % 100 == 0 then log("game dump: read " .. i .. " of " .. #scripts .. " scripts") end
                 end
             end
+            log("game dump: decompile worked for " .. okCount .. " scripts, failed for " .. failCount
+                .. (firstFail and (", first failure: " .. string.sub(firstFail, 1, 160)) or ""))
+            table.insert(hits, 1, "-- decompiled " .. okCount .. " of " .. #scripts .. " scripts; " .. failCount .. " failed")
+            table.insert(mods, 1, "-- decompiled " .. okCount .. " of " .. #scripts .. " scripts; " .. failCount .. " failed")
             put("game_dump_hits.txt", hits)
             put("game_dump_modules.txt", mods)
             log("game dump: done. Files are in AMR/Fisch/ in the executor workspace")
         end)
         Extra.dumping = false
         if not ok then log("game dump failed: " .. tostring(err)) end
+    end)
+end
+
+--==================== SAVED SPOTS, PLACES, CAST DUMP ====================
+-- Places: the NPCs found by game_dump_tree.txt (ProximityPrompts with action Talk, runtime positions, build of the dump). Almost all stand in
+-- Moosewood; Spirit of Light and the second Lantern Keeper are far away.
+Extra.places = {
+    { "Tom Elf", 387, 135, 380 },
+    { "Sprocket", 422, 133, 371 },
+    { "Marc Merchant", 466, 151, 224 },
+    { "Inn Keeper", 487, 151, 231 },
+    { "Milo", 308, 132, 50 },
+    { "Spirit of Light", 20096, 1226, 5395 },
+    { "Moosewood Skin Merchant", 416, 132, 189 },
+    { "Lucas", 449, 182, 181 },
+    { "Crazy Stylist", 407, 135, 248 },
+    { "Marlon Friend", 358, 132, 200 },
+    { "Henry", 484, 152, 236 },
+    { "Todd", 495, 159, 221 },
+    { "Appraiser", 453, 151, 207 },
+    { "Shipwright", 358, 134, 258 },
+    { "Captain Ahab", 422, 140, 300 },
+    { "Phineas", 470, 151, 278 },
+    { "Moosewood Angler", 480, 151, 302 },
+    { "Daisy", 562, 167, 208 },
+    { "Synph", 566, 152, 354 },
+    { "Callie", 378, 135, 378 },
+    { "Trade Plaza Traveler", 354, 135, 330 },
+    { "Daily Shopkeeper", 224, 139, 16 },
+    { "Cole", 392, 135, 387 },
+    { "Pierre [Guide]", 391, 135, 197 },
+    { "Daily Challenger", 625, 161, 212 },
+    { "Crew Architect", 622, 164, 240 },
+    { "Weekly Challenger", 629, 161, 217 },
+    { "Crew Overseer", 606, 161, 233 },
+    { "Crew Herald", 604, 161, 212 },
+    { "Fisher", 635, 166, 201 },
+    { "..?", 695, 168, 302 },
+    { "Bazaar Guard", 689, 135, 323 },
+    { "Lantern Keeper", -39, -247, 196 },
+    { "Lantern Keeper (2)", 658, 164, 260 },
+    { "Travelling Merchant", 264, 131, 219 },
+}
+
+-- Saved spots for zones and places (islands keep IslandSaves). A saved spot is where you stood when you pressed Save: it is used exactly.
+Extra.spots = {}
+do
+    local okr, raw = pcall(function() return isfile and isfile("fisch_spots.json") and readfile("fisch_spots.json") end)
+    if okr and type(raw) == "string" then
+        local okd, data = pcall(function() return HttpService:JSONDecode(raw) end)
+        if okd and type(data) == "table" then Extra.spots = data end
+    end
+end
+function Extra.persistSpots()
+    if writefile then pcall(writefile, "fisch_spots.json", HttpService:JSONEncode(Extra.spots)) end
+end
+
+-- Teleport to a point and stand on the surface found inside a height window around it (lowY..highY), or exactly on it (exact = true,
+-- used for saved spots). Same safeguards as the island and zone teleports: stream the map, wait for ground, hold the landing.
+function Extra.landAt(label, pos, exact)
+    local r = root()
+    if not r or Teleporting then return end
+    Teleporting = true
+    task.spawn(function()
+        local origin = r.CFrame
+        local finalPos = nil
+        local ok, err = pcall(function()
+            r.AssemblyLinearVelocity = Vector3.zero
+            pcall(function() LocalPlayer:RequestStreamAroundAsync(pos, 6) end)
+            r.CFrame = CFrame.new(pos.X, pos.Y + 60, pos.Z)
+            r.Anchored = true
+            local hit = waitForGround(pos.X, pos.Y + 60, pos.Z, Cfg.Teleport.groundWaitSecs, pos.Y - 30, pos.Y + 30)
+            if hit then
+                finalPos = exact and pos or (hit.Position + Vector3.new(0, 3, 0))
+                r.CFrame = CFrame.new(finalPos)
+                log(string.format("teleport %s: landed at Vector3.new(%.1f, %.1f, %.1f) on %s%s", label, finalPos.X, finalPos.Y, finalPos.Z,
+                    hit.Material.Name, exact and " (saved spot)" or ""))
+            else
+                r.CFrame = origin
+                log(string.format("teleport %s: no ground streamed in within %d s, returned you to where you started", label, Cfg.Teleport.groundWaitSecs))
+            end
+            r.AssemblyLinearVelocity = Vector3.zero
+        end)
+        if r.Parent then r.Anchored = false end
+        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
+        Teleporting = false
+        if not ok then log("teleport failed: " .. tostring(err)) end
+    end)
+end
+
+-- Reads only the code the cast is made of and writes it whole to game_dump_cast.txt (the full dump runs out of room before it gets there).
+function Extra.dumpCast()
+    if Extra.dumpingCast then return end
+    if not (decompile and writefile) then log("cast dump: this executor needs decompile and writefile") return end
+    Extra.dumpingCast = true
+    log("cast dump: started")
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local keys = { "shared.modules.fishing", "FishingRod", "ReelController", "LureShake", "ShakeController" }
+            local out, total, n = {}, 0, 0
+            for _, rootInst in ipairs({ RS, LocalPlayer:FindFirstChild("PlayerScripts") }) do
+                for i, d in ipairs(rootInst:GetDescendants()) do
+                    if d:IsA("LocalScript") or d:IsA("ModuleScript") then
+                        local full = d:GetFullName()
+                        for _, k in ipairs(keys) do
+                            if string.find(full, k, 1, true) then
+                                local dok, src = pcall(decompile, d)
+                                if dok and type(src) == "string" and total < 2500000 then
+                                    total += #src
+                                    n += 1
+                                    out[#out + 1] = "==== " .. full .. " ====\n" .. src .. "\n"
+                                end
+                                break
+                            end
+                        end
+                    end
+                    if i % 1500 == 0 then task.wait() end
+                end
+            end
+            if #out == 0 then out[1] = "-- nothing matched or decompile failed" end
+            writefile("game_dump_cast.txt", table.concat(out, "\n"))
+            log("cast dump: " .. n .. " scripts, " .. total .. " bytes written to AMR/Fisch/game_dump_cast.txt")
+        end)
+        Extra.dumpingCast = false
+        if not ok then log("cast dump failed: " .. tostring(err)) end
     end)
 end
 
@@ -4530,14 +4679,19 @@ function Extra.locations()
         for _, zn in ipairs(g.zones) do
             local l = "   > " .. zn
             labels[#labels + 1] = l
-            map[l] = { kind = "zone", name = zn }
+            map[l] = { kind = "zone", name = zn, key = l }
         end
     end
     table.sort(loose)
     for _, zn in ipairs(loose) do
         local l = "   ? " .. zn
         labels[#labels + 1] = l
-        map[l] = { kind = "zone", name = zn }
+        map[l] = { kind = "zone", name = zn, key = l }
+    end
+    for _, pl in ipairs(Extra.places) do
+        local l = "   @ " .. pl[1]
+        labels[#labels + 1] = l
+        map[l] = { kind = "place", name = pl[1], key = l, pos = Vector3.new(pl[2], pl[3], pl[4]) }
     end
     return labels, map, nz, ns
 end
@@ -4710,14 +4864,15 @@ local function buildUI()
 
     -- MOVE ------------------------------------------------------------------------------
     local isl = Tabs.Move:AddLeftGroupbox("Locations")
-    isl:AddLabel("Every island followed by the fishing zones nearest to it (marked >). Zones are remembered as you pass them; Refresh Zones adds new ones. Save My Spot stores your position as the island's landing spot.", true)
+    isl:AddLabel("Every island followed by its fishing zones (>), then the NPCs (@). Zones are remembered as you pass them; Refresh Zones adds new ones. If a landing is wrong, stand on a good spot and press Save My Spot Here: that location then lands exactly there.", true)
     local locMap = {}
     local islandNote, zoneNote = nil, nil
     local function refreshNote()
         local dd = Opt.Fisch_IslandSel
         local e = locMap[dd and dd.Value or ""]
         if not (islandNote and e) then return end
-        local text = e.kind == "zone" and "Fishing zone" or (IslandSaves[e.isl.name] and "Saved spot: yes" or "Saved spot: none")
+        local has = (e.kind == "island" and IslandSaves[e.isl.name]) or (e.key and Extra.spots[e.key])
+        local text = (e.kind == "zone" and "Fishing zone. " or e.kind == "place" and "NPC. " or "") .. (has and "Saved spot: yes" or "Saved spot: none")
         pcall(function() islandNote:SetText(text) end)
     end
     local function loadLocations()
@@ -4744,11 +4899,37 @@ local function buildUI()
     addButton(isl, "Teleport", function()
         local e = locMap[Opt.Fisch_IslandSel.Value]
         if not e then return end
-        if e.kind == "island" then islandTeleport(e.isl) else zoneTeleport(e.name) end
+        if e.kind == "island" then
+            islandTeleport(e.isl)
+        elseif Extra.spots[e.key] then
+            local sp = Extra.spots[e.key]
+            Extra.landAt(e.name, Vector3.new(sp[1], sp[2], sp[3]), true)
+        elseif e.kind == "zone" then
+            zoneTeleport(e.name)
+        else
+            Extra.landAt(e.name, e.pos, false)
+        end
     end)
-    addButton(isl, "Save My Spot For This Island", function()
+    addButton(isl, "Save My Spot Here For This Location", function()
         local e = locMap[Opt.Fisch_IslandSel.Value]
-        if e and e.kind == "island" then recordIsland(e.isl) refreshNote() else log("pick an island, not a zone, to save a spot") end
+        if not e then return end
+        if e.kind == "island" then
+            recordIsland(e.isl)
+        else
+            local r = root()
+            if not r then return end
+            Extra.spots[e.key] = { r.Position.X, r.Position.Y, r.Position.Z }
+            Extra.persistSpots()
+            log(string.format("saved spot for %s at Vector3.new(%.1f, %.1f, %.1f)", e.name, r.Position.X, r.Position.Y, r.Position.Z))
+        end
+        refreshNote()
+    end, "Stand where you want to land, then press this: the teleport goes exactly there from now on.")
+    addButton(isl, "Forget Saved Spot", function()
+        local e = locMap[Opt.Fisch_IslandSel.Value]
+        if not e then return end
+        if e.kind == "island" then IslandSaves[e.isl.name] = nil persistIslands() else Extra.spots[e.key] = nil Extra.persistSpots() end
+        log("forgot the saved spot for " .. e.name)
+        refreshNote()
     end)
     isl:AddDivider()
     isl:AddLabel("The server list and hop only answer in the trade plaza.", true)
@@ -4808,6 +4989,8 @@ local function buildUI()
     probes:AddLabel("Read-only probes: they decompile scripts or read the live session and write text files to AMR/Fisch/ in the executor workspace.", true)
     addButton(probes, "Dump Game (quests, rods, casting)", function() Extra.dumpGame() end,
         "Writes game_dump_tree.txt, game_dump_hits.txt and game_dump_modules.txt to AMR/Fisch/. Read only. Takes a minute or two.")
+    addButton(probes, "Dump Cast Code (fast)", function() Extra.dumpCast() end,
+        "Writes game_dump_cast.txt: the full code of the fishing and reel modules, to read how the cast is called.")
     addButton(probes, "Remote Map", function() runRemoteMap() end, "Decompiles the game's scripts and lists every remote with its callers.")
     addButton(probes, "Read Callsites", function() runCallsiteRead() end)
     addButton(probes, "Dump Dialog Nodes", function() runDialogDump() end)
