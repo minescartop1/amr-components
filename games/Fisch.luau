@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261207008
+-- AMR_BUILD: 20261207009
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261207008
+shared.AMRFischBuild = 20261207009
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -96,7 +96,8 @@ local Cfg = {
     --   Lower it for a faster loop, raise it if casts right after a catch are rejected by the server.
     -- pollSecs: how often the cast loop checks its conditions (my pick).
     Cast = { meter = "power.powerbar", holdSecs = 1.6, maxHoldSecs = 3.5, useMeter = true, lead = 0.03,
-             perfectPct = 100, afterCatchSecs = 0.8, pollSecs = 0.1 },
+             perfectPct = 100, afterCatchSecs = 0.8, pollSecs = 0.1,
+             instantPower = 100 },   -- instantPower: Instant Cast power, 1 to 100 (the game clamps the cast power to 0..100)
 
     -- [child name | watch_world log 2026-12-02 | seen on other players' rods, assumed same locally]
     Rod = { marker = "rodClient" },
@@ -326,12 +327,13 @@ local Cfg = {
         filter       = { "sell", "apprais", "bait", "totem", "enchant", "favo", "nuke", "crab", "spear", "harpoon",
                          "quest", "angler", "shop", "buy", "bobber", "shake", "cast", "olympus", "otter", "event",
                          "zone", "pearl", "rod", "server", "teleport", "daily", "dialog", "merchant",
-                         "interact", "prompt", "purchase", "item", "equipment" },
+                         "interact", "prompt", "purchase", "item", "equipment",
+                         "chest", "treasure", "sunken", "map", "megalodon", "hunt", "submarine", "veil", "mariana", "gps" },
         mapFile      = "remote_map.txt",
         hitsFile     = "remote_map_hits2.txt",   -- remote_map_hits.txt is the 2026-12-03 run, kept
         -- 2026-12-04: the rods for sale are Workspace.world.interactables.<Rod>.PromptTemplate [prompts_near.txt]; the controller that handles
         --   their "View" prompt has not been found (Commerce/TryBuy is the Robux merch shop, not this), so the text hits now look for it.
-        textHits     = { "prompttemplate", "interactables", "view [" },
+        textHits     = { "prompttemplate", "interactables", "view [", "sunken", "treasure", "chest" },
         hitsPerScript = 12,
         stepEvery    = 5,
         dumpWaitSecs = 240,
@@ -394,7 +396,15 @@ local Cfg = {
     --   settleSecs      = pause after the first ground hit, then re-cast so a half-streamed surface doesn't win
     --   waterSearchMax  = outer radius of the ring search for dry ground when the marker hit is water
     --   waterSearchStep = ring spacing for that search
-    Teleport = { groundWaitSecs = 25, markerLift = 60, rayLength = 6000, settleSecs = 0.6, waterSearchMax = 400, waterSearchStep = 40 },
+    --   Teleport v2 (build 20261211001), every value below is my pick, NOT verified in game:
+    --   streamSecs   = timeout of RequestStreamAroundAsync before the jump
+    --   standOffset  = studs above the surface the character is put at
+    --   exactWindow  = half height (studs) of the window around the expected height in which the surface is looked for (caves, roofs)
+    --   holdSecs     = how long the landing point is held against server pull-backs; pullBackMax = studs away that count as a pull-back
+    --   maxPulls     = pull-backs tolerated before the stepped fallback runs; stepStuds / stepSecs = size and pause of its hops
+    Teleport = { groundWaitSecs = 25, markerLift = 60, rayLength = 6000, settleSecs = 0.6, waterSearchMax = 400, waterSearchStep = 40,
+                 streamSecs = 6, standOffset = 3.5, exactWindow = 30, holdSecs = 2.0, pullBackMax = 25, maxPulls = 2,
+                 stepFallback = true, stepStuds = 400, stepSecs = 0.25 },
 
     -- Island order of precedence: saved spot (fisch_islands.json) > live part under Workspace.world (paths) > marker.
     -- paths: [folder paths under Workspace.world | Roslit verified live 2026-12-02 (teleported to -1510.4, 129.8, 615.4)]
@@ -430,6 +440,37 @@ local Cfg = {
         { name = "Northern Summit",   paths = {},                                                          marker = Vector3.new(19590.7, 341.4, 5280.5) },
         { name = "Boreal Pines",      paths = {},                                                          marker = Vector3.new(21572.7, 470.4, 4193.5) },
         { name = "Skycrest",          paths = {},                                                          marker = Vector3.new(3069.3, 1905.4, 942.0) },
+        -- Mariana's Veil and its layers (build 20261211001). No spawn path, marker or position was read from the game for these:
+        --   * the parent and Volcanic Vents / Veil of the Forsaken have NO position at all: Discover Locations (scans the loaded map for a part
+        --     with that name), Save My Spot Here, or Cfg.Hints. Two public guides disagree on Volcanic Vents (see Cfg.Hints), so it has no hint.
+        --   * Challenger's Deep, Abyssal Zenith and Calm Zone have one unverified web hint each (Cfg.Hints), used last.
+        --   deep = open water with no floor: the landing trusts the coordinate and does not fall back; noTour = scans and tours skip it;
+        --   label = the text in the Locations list (the name stays the key of saved spots and of the bestiary match).
+        --   The layers need the submarine upgrades per the guides (Heat, Ice, Deep): without them the area may be sealed off. NOT checked.
+        { name = "Mariana's Veil",     label = "Mariana's Veil",                       paths = {}, deep = true, noTour = true },
+        { name = "Volcanic Vents",     label = "Mariana's Veil > Volcanic Vents",      paths = {}, deep = true, noTour = true },
+        { name = "Challenger's Deep",  label = "Mariana's Veil > Challenger's Deep",   paths = {}, deep = true, noTour = true },
+        { name = "Abyssal Zenith",     label = "Mariana's Veil > Abyssal Zenith",      paths = {}, deep = true, noTour = true },
+        { name = "Calm Zone",          label = "Mariana's Veil > Calm Zone",           paths = {}, deep = true, noTour = true },
+        { name = "Veil of the Forsaken", label = "Mariana's Veil > Veil of the Forsaken", paths = {}, deep = true, noTour = true },
+    },
+    -- Web hints: positions copied from public guides, NOT read from the game and NOT verified. Used by islandTarget only when there is no
+    -- saved spot, live part, scanned part or shop spot, and logged as "UNVERIFIED web hint". { x, y, z, source }.
+    --   Mariana's Veil layers: ginx.tv "Fisch Mariana's Veil: How To Unlock All Sublocations" (XYZ as printed there, Y is the depth):
+    --     Challenger's Deep entrance, Abyssal Zenith, Calm Zone. The same guide gives Volcanic Vents at (-2745, -2325, 865) while the
+    --     droidgamers coordinates guide (2025-11-11) gives (-3435, -2273, 3766): they disagree, so Volcanic Vents has no hint.
+    --     The guide's cave-system entry (1500, 125, 530) is probably a lost minus sign (Roslit is at X -1500), so it is not used.
+    --   Others: droidgamers coordinates guide (published and modified 2025-11-11, no game patch listed).
+    Hints = {
+        ["Challenger's Deep"] = { -2630, -3830, 755,  "ginx.tv Mariana's Veil guide, entrance" },
+        ["Abyssal Zenith"]    = { -5375, -7390, 400,  "ginx.tv Mariana's Veil guide" },
+        ["Calm Zone"]         = { -4145, -11210, 1395, "ginx.tv Mariana's Veil guide" },
+        ["Ancient Archives"]  = { 5957, 154, 482,     "droidgamers coordinates guide 2025-11-11, entrance" },
+        ["Snowburrow"]        = { 2860, 41, 2556,     "droidgamers coordinates guide 2025-11-11, entrance" },
+        ["Carrot Garden"]     = { 2675, 130, -642,    "droidgamers coordinates guide 2025-11-11, entrance" },
+        ["Crystal Cove"]      = { 1300, -701, 1602,   "droidgamers coordinates guide 2025-11-11" },
+        ["Cultist Lair"]      = { 47, 154, 1988,      "droidgamers coordinates guide 2025-11-11, entrance" },
+        ["Kraken Pool"]       = { -4316, -890, 1831,  "droidgamers coordinates guide 2025-11-11, entrance to the Kraken Pools" },
     },
     -- Fishing zones: Workspace.zones.fishing holds one Part per zone volume, named for the zone ("Roslit Bay", "Deep Ocean", ...)
     --   [fisch_inspect.txt 2026-12-03: 27 parts, all near Roslit, because StreamingEnabled only loads nearby parts, so the list grows as
@@ -441,6 +482,38 @@ local Cfg = {
     -- autoSecs: how often the script adds the zone parts loaded around you to the remembered list on its own (my pick).
     Zones = { path = "zones.fishing", file = "fisch_zones.json", autoSecs = 5, rayLift = 60, waterSearchMax = 300, waterSearchStep = 30, scanRing = 300, scanTimeout = 6, scanSettleSecs = 1, tourDwellSecs = 4 },
     IslandFile = "fisch_islands.json",
+    FoundFile  = "fisch_found.json",   -- positions found by Discover Locations (named parts of the loaded map)
+
+    -- Chests (build 20261211001). Nothing here was read from the game dump: the dump has NO chest, treasure or map remote (Cfg.Remotes
+    -- is the whole list), so the whole feature works through the world and the chest's ProximityPrompt, the same input path that was
+    -- verified live for NPC prompts (InputHoldBegin / InputHoldEnd). From public guides, NOT verified in game:
+    --   Treasure Map: dropped by fishing, "fixed" by the pirate Jack Marrow at Forsaken Shores (250 to 400 C$ per guide), the fixed
+    --     map shows the chest's XYZ, the chest is opened by holding E next to it (beebom, gamezebo, fandom wiki).
+    --   Sunken Chests: server-wide announcement naming a random island, 3 to 5 chests float in the water near it, they despawn after
+    --     10 minutes, about once an hour (droidgamers, destructoid).
+    -- mapNames: lower-case fragments of the Tool's name. chestNames / sunkenNames: lower-case fragments looked for in the prompt's
+    --   ObjectText, ActionText and the names of its 4 nearest parents (my picks: the real model names are unknown, use Probe Chests Near Me).
+    -- findSecs: wait for the chest prompt to stream in after the landing. searchRadius: studs around the map coordinate.
+    -- perChestSecs / openTries: time and prompt inputs per chest. maxPerRun: chests looted per trip. loopSecs: poll interval.
+    -- announceWindowSecs: how long an announcement counts (10 minutes of despawn plus margin). ring / ringMax: studs between the points
+    --   streamed around the announced island and how far out they go. seaY: height of the sea surface for those points (the file reads
+    --   about 126 to 133 elsewhere). retrySecs: a map or an island that gave nothing is not tried again for this long.
+    Chest = {
+        mapNames = { "treasure map" }, chestNames = { "chest" }, sunkenNames = { "sunken" },
+        findSecs = 14, searchRadius = 90, perChestSecs = 12, openTries = 3, maxPerRun = 8, loopSecs = 3,
+        announceWindowSecs = 660, ring = 150, ringMax = 750, seaY = 130, retrySecs = 900,
+        probeRadius = 150, probeFile = "chest_probe.txt", mapProbeFile = "treasure_map_probe.txt",
+    },
+
+    -- ESP (build 20261211001). Instances only (Highlight + BillboardGui), parented next to the menu, so no Drawing library is needed.
+    --   maxDist: studs, farther targets get no tag. maxHighlights: Roblox draws at most 31 highlights, the nearest ones win.
+    --   eventWords: comma separated lower-case fragments matched against the names of Workspace.active, Workspace.world and Workspace
+    --   children and of fishing zone parts. My pick, the real model names of the megalodon and the other world events are NOT read:
+    --   Dev > "ESP Probe" writes what is there. Fishing zones that the game marks IsHunt (shared.modules.library.fish.zones, read live
+    --   2026-12-03) are added on top when "Hunt zones" is on.
+    Esp = { maxDist = 2500, maxHighlights = 30, sweepSecs = 0.35,
+            eventWords = "megalodon, kraken, isonade, leviathan, scylla, whale, orca, hunt",
+            probeFile = "esp_probe.txt" },
 
     BagLimit        = 40,      -- [assumption, not read from game] items at or above this trigger a sell
     -- Bag count: read from the backpack screen's top bar text, "<n> Items • <m> Stacks"
@@ -535,7 +608,7 @@ local function log(msg, cat)
     local line = os.date("%H:%M:%S") .. " " .. msg
     if not cat then
         if logHas(l, { "instant" }) then cat = "Instant"
-        elseif logHas(l, { "teleport", "zone", "island", "landed", "boat", "spot", "ground", "[serverlist]" }) then cat = "Move"
+        elseif logHas(l, { "teleport", "zone", "island", "landed", "boat", "spot", "ground", "[serverlist]", "treasure", "sunken", "chest", "discover" }) then cat = "Move"
         elseif logHas(l, { "buy", "sell", "appraise", "favourite", "rod", "bait", "daily", "shop", "merchant", "[appraiser]" }) then cat = "Money"
         elseif logHas(l, { "reel", "session", "snap", "fill bar", "progress", "shake", "cast", "fish", "[sessiondump]" }) then cat = "Reel" end
     end
@@ -690,9 +763,13 @@ local State = {
     EventAlerts = false, AntiAFK = true,
     Speed = false, Fly = false, ZoneBoat = false,
     FreezeChar = false, NoClip = false, FPSBoost = false, CatchNotify = false,
-    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false,
+    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false,
     AutoFavourite = false,
     ReelSnap = false, FreezeFish = false, NoFail = false, FillBar = false, ProgMod = false,
+    -- build 20261211001: chests and ESP
+    AutoTreasure = false, AutoSunken = false, ChestReturn = true,
+    EspEvents = false, EspHunts = true, EspPlayers = false,
+    EspName = true, EspDist = true, EspHealth = true, EspRod = true, EspHL = true,
 }
 local Stats = { caught = 0, startMoney = nil, bestCatch = "none", startTime = os.clock() }
 local SavedSpot = nil
@@ -806,6 +883,7 @@ local function doCast()
     if reelActive() or not equippedRod() then return end
     local cam = Workspace.CurrentCamera
     if not cam then return end
+    if State.InstantCast then return Extra.instantCast() end
     lastCastAt = os.clock()
     castingNow = true
     local missCast = (math.random() * 100) >= Cfg.Cast.perfectPct
@@ -2278,7 +2356,177 @@ local function dryGround(x, topY, z, hit)
     return nil
 end
 
--- target, mode, source. Saved spot first, then a live part under Workspace.world, then the OceanPOI marker.
+-- Teleport core v2 (build 20261211001). Read from the code of the old landings, NOT run in game. Four ways the old ones broke:
+--   1. A seated character (boat seat) is welded to the seat: a CFrame change was undone at once. Extra.unseat leaves the seat first.
+--   2. A CFrame set on an ANCHORED root does not replicate to the server. The old code unanchored and let the character fall, so the
+--      server kept the old position for a while and pulled the character back (sell trip log 2026-12-03 02:58: 19 / 62 / 111 studs
+--      from the prompt). Now the position is set again right after the unanchor and held for Cfg.Teleport.holdSecs.
+--   3. Exact landings (spawn parts, saved spots) took the first surface under start+40: in caves, under roofs and under overhangs
+--      (Vertigo, Desolate Deep, Ancient Archives, Crystal Cove) that put you on top of the roof. Now the surface is looked for only
+--      inside a window around the expected height, and a known coordinate without a surface in the window is trusted.
+--   4. The map around the target was streamed after the jump. Now it is requested before and again while waiting for ground.
+-- Refuses a target below Workspace.FallenPartsDestroyHeight (the character would be destroyed on arrival).
+function Extra.unseat(hum)
+    if not hum then return end
+    if hum.SeatPart ~= nil or hum.Sit then
+        local t0 = os.clock()
+        repeat
+            hum.Sit = false
+            pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+            task.wait(0.05)
+        until hum.SeatPart == nil or os.clock() - t0 > 0.8
+    end
+end
+
+-- Surface inside [lowY, highY] under (x, z), or nil plus whatever surface was found outside the window.
+function Extra.groundIn(x, topY, z, lowY, highY)
+    local hit = groundRay(x, topY, z, lowY, highY)
+    if hit and hit.Position.Y >= lowY - 0.5 and hit.Position.Y <= highY + 0.5 then return hit end
+    return nil, hit
+end
+
+-- Waits for a surface. With a window only a surface inside it counts; without one the first standable surface wins (old behaviour).
+function Extra.waitGround(x, topY, z, secs, lowY, highY, streamPos)
+    local t0, lastStream, outside = os.clock(), -10, nil
+    while os.clock() - t0 < secs do
+        local hit
+        if lowY then
+            local any
+            hit, any = Extra.groundIn(x, topY, z, lowY, highY)
+            outside = outside or any
+        else
+            hit = groundRay(x, topY, z)
+        end
+        if hit then return hit end
+        if os.clock() - lastStream > 2 then
+            lastStream = os.clock()
+            pcall(function() LocalPlayer:RequestStreamAroundAsync(streamPos or Vector3.new(x, lowY or topY, z), 2) end)
+        end
+        task.wait(0.15)
+    end
+    return nil, outside
+end
+
+-- o.exact: the target is a real standing point (spawn part, saved spot, scanned hint): a missing surface is not a reason to go back
+-- o.useTarget: land exactly on the target (saved spots) instead of on the surface found under it
+-- o.expectY / o.window: height the surface should be at and the half height of the search window (default Cfg.Teleport.exactWindow)
+-- o.lift: studs above the target the character waits at while the ground loads
+-- o.avoidWater: move to the nearest dry ground when the surface is water (islands and zones). o.settle: pause, then re-cast the ray
+-- Returns ok, landing point, pull-backs seen. Every step logs one "teleport ..." line (Dev > Logs > Move).
+function Extra.tp(label, target, o)
+    o = o or {}
+    local T = Cfg.Teleport
+    local r = root()
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not (r and hum) or hum.Health <= 0 then log("teleport " .. label .. ": no living character") return false end
+    local kill = Workspace.FallenPartsDestroyHeight
+    if type(kill) == "number" and target.Y < kill + 5 then
+        log(string.format("teleport %s: refused, the target height %.0f is under the destroy height %.0f of this server (the character would be removed)",
+            label, target.Y, kill))
+        return false
+    end
+    local origin = r.CFrame
+    Extra.unseat(hum)
+    local win = o.window or T.exactWindow
+    local lowY, highY
+    if o.expectY then lowY, highY = o.expectY - win, o.expectY + win end
+    local startY = target.Y + (o.lift or (o.exact and 6 or T.markerLift))
+    local topY = (highY and highY + 40) or startY
+    local land, note, pulls = nil, "", 0
+    local ok, err = pcall(function()
+        pcall(function() LocalPlayer:RequestStreamAroundAsync(target, T.streamSecs) end)
+        r.AssemblyLinearVelocity = Vector3.zero
+        r.CFrame = CFrame.new(target.X, startY, target.Z)
+        r.Anchored = true
+        local hit, outside = Extra.waitGround(target.X, topY, target.Z, o.groundSecs or T.groundWaitSecs, lowY, highY, target)
+        if hit and o.settle then
+            task.wait(o.settle)
+            local again
+            if lowY then again = Extra.groundIn(target.X, topY, target.Z, lowY, highY) else again = groundRay(target.X, topY, target.Z) end
+            hit = again or hit
+        end
+        if hit then
+            local use = hit
+            if o.avoidWater and hit.Material == Enum.Material.Water then
+                local dry = dryGround(target.X, topY, target.Z, hit)
+                if dry then
+                    use = dry
+                    local dx, dz = dry.Position.X - target.X, dry.Position.Z - target.Z
+                    note = string.format(", the target is water, moved %.0f studs to dry ground", math.sqrt(dx * dx + dz * dz))
+                else
+                    note = string.format(", no dry ground within %d studs, standing on the water", T.waterSearchMax)
+                end
+            end
+            land = use.Position + Vector3.new(0, T.standOffset, 0)
+            if o.useTarget then land = target end
+            note = note .. ", surface " .. use.Material.Name .. " confirmed"
+        elseif o.exact then
+            land = target
+            note = ", NO surface in the window" .. (outside and string.format(" (one at height %.0f is outside it)", outside.Position.Y) or "")
+                .. ", trusted the coordinate"
+        end
+        if not land then return end
+        r.CFrame = CFrame.new(land)
+        r.AssemblyLinearVelocity = Vector3.zero
+        r.Anchored = false
+        task.wait()
+        r.CFrame = CFrame.new(land)           -- set again unanchored: this one replicates
+        r.AssemblyLinearVelocity = Vector3.zero
+        local t0 = os.clock()
+        while os.clock() - t0 < T.holdSecs do
+            if not r.Parent then break end
+            local fell = (not o.allowFall) and r.Position.Y < land.Y - 60
+            if (r.Position - land).Magnitude > T.pullBackMax or fell then
+                pulls += 1
+                r.AssemblyLinearVelocity = Vector3.zero
+                if pulls > T.maxPulls then break end
+                r.CFrame = CFrame.new(land)
+            end
+            task.wait(0.1)
+        end
+        if pulls > T.maxPulls and T.stepFallback and r.Parent then
+            -- the server keeps answering the jump with its own position: walk there in hops
+            log(string.format("teleport %s: pulled back %d times, trying hops of %d studs", label, pulls, T.stepStuds))
+            local guard = 0
+            while r.Parent and (r.Position - land).Magnitude > T.pullBackMax and guard < 80 do
+                guard += 1
+                local delta = land - r.Position
+                local stepV = delta.Magnitude > T.stepStuds and delta.Unit * T.stepStuds or delta
+                r.AssemblyLinearVelocity = Vector3.zero
+                r.CFrame = CFrame.new(r.Position + stepV)
+                task.wait(T.stepSecs)
+            end
+        end
+    end)
+    if r.Parent then r.Anchored = false end
+    if not ok then
+        log("teleport " .. label .. " failed: " .. tostring(err))
+        return false
+    end
+    if not land then
+        if r.Parent then
+            r.AssemblyLinearVelocity = Vector3.zero
+            r.CFrame = origin
+        end
+        log(string.format("teleport %s: no surface streamed in within %d s at X %.1f Z %.1f, returned you to where you started",
+            label, o.groundSecs or T.groundWaitSecs, target.X, target.Z))
+        return false
+    end
+    log(string.format("teleport %s: landed at Vector3.new(%.1f, %.1f, %.1f)%s, pull-backs %d", label, land.X, land.Y, land.Z, note, pulls))
+    return true, land, pulls
+end
+
+-- Where a named location is known from without a saved spot. Web hints come from public guides, are NOT verified in game and are used
+-- only when there is no saved spot, no live part and no scanned position. src says where the numbers are from.
+function Extra.hintFor(name)
+    local h = Cfg.Hints[name]
+    if h then return Vector3.new(h[1], h[2], h[3]), h[4] end
+    return nil
+end
+
+-- target, mode, source. Saved spot, live part under Workspace.world, scanned position (Discover Locations), known shop spot,
+-- unverified web hint, then the OceanPOI marker.
 local function islandTarget(isl)
     local s = IslandSaves[isl.name]
     if type(s) == "table" and type(s[1]) == "number" and type(s[2]) == "number" and type(s[3]) == "number" then
@@ -2294,8 +2542,16 @@ local function islandTarget(isl)
             end
         end
     end
+    local f = Extra.found and Extra.found[isl.name]
+    if f and type(f[1]) == "number" and type(f[2]) == "number" and type(f[3]) == "number" then
+        return Vector3.new(f[1], f[2], f[3]), "exact", "scanned part " .. tostring(f[4] or "?")
+    end
     if isl.spot then
         return isl.spot, "exact", "known shop spot"
+    end
+    local hp, hsrc = Extra.hintFor(isl.name)
+    if hp then
+        return hp, "exact", "UNVERIFIED web hint (" .. tostring(hsrc) .. ")"
     end
     if isl.marker then
         return isl.marker, "marker", "OceanPOI marker"
@@ -2309,58 +2565,24 @@ local function islandTeleport(isl)
     if not r then return end
     local target, mode, source = islandTarget(isl)
     if not target then
-        log(isl.name .. ": no saved spot, no live spawn part and no marker. Stand there and right-click its button to save it.")
+        log(isl.name .. ": no saved spot, no live spawn part, no scanned position and no marker. Press Discover Locations near it, or stand there and press Save My Spot Here For This Location.")
         return
     end
     Teleporting = true
     task.spawn(function()
-        local origin = r.CFrame
-        local finalPos = nil
-        pcall(function() LocalPlayer:RequestStreamAroundAsync(target, 3) end)
         local ok, err = pcall(function()
-            r.AssemblyLinearVelocity = Vector3.zero
+            local label = isl.name .. " via " .. source
             if mode == "exact" then
-                local start = target + Vector3.new(0, 4, 0)
-                r.CFrame = CFrame.new(start)
-                r.Anchored = true
-                local hit = waitForGround(start.X, start.Y + 40, start.Z, Cfg.Teleport.groundWaitSecs)
-                finalPos = hit and (hit.Position + Vector3.new(0, 4, 0)) or start
-                log(string.format("teleported to %s via %s at Vector3.new(%.1f, %.1f, %.1f), ground %s",
-                    isl.name, source, target.X, target.Y, target.Z, hit and "confirmed" or "NOT confirmed"))
+                local saved = (source == "saved spot")
+                -- deep (Mariana's Veil) targets sit in open water with no floor: trust the coordinate, do not fall
+                Extra.tp(label, target, {
+                    exact = true, useTarget = saved, expectY = target.Y, window = isl.window or Cfg.Teleport.exactWindow,
+                    allowFall = isl.deep, lift = isl.deep and 0 or nil, groundSecs = isl.deep and 4 or nil,
+                })
             else
-                local topY = target.Y + Cfg.Teleport.markerLift
-                r.CFrame = CFrame.new(target.X, topY, target.Z)
-                r.Anchored = true
-                local hit = waitForGround(target.X, topY, target.Z, Cfg.Teleport.groundWaitSecs)
-                if hit then
-                    task.wait(Cfg.Teleport.settleSecs)
-                    hit = groundRay(target.X, topY, target.Z) or hit
-                    local dry = dryGround(target.X, topY, target.Z, hit)
-                    local use = dry or hit
-                    local land = use.Position + Vector3.new(0, 4, 0)
-                    r.CFrame = CFrame.new(land)
-                    finalPos = land
-                    if dry and dry ~= hit then
-                        log(string.format("teleported to %s via %s, marker was water, moved %.0f studs to dry ground at Vector3.new(%.1f, %.1f, %.1f) on %s",
-                            isl.name, source, (Vector3.new(land.X, 0, land.Z) - Vector3.new(target.X, 0, target.Z)).Magnitude,
-                            land.X, land.Y, land.Z, use.Material.Name))
-                    elseif dry then
-                        log(string.format("teleported to %s via %s, landed at Vector3.new(%.1f, %.1f, %.1f) on %s",
-                            isl.name, source, land.X, land.Y, land.Z, use.Material.Name))
-                    else
-                        log(string.format("teleported to %s via %s, NO dry ground within %d studs, landed on %s at Vector3.new(%.1f, %.1f, %.1f). Right-click the button at a good spot to save it.",
-                            isl.name, source, Cfg.Teleport.waterSearchMax, use.Material.Name, land.X, land.Y, land.Z))
-                    end
-                else
-                    r.CFrame = origin
-                    log(string.format("%s: no ground streamed in within %ds at X %.1f Z %.1f, returned you to where you started",
-                        isl.name, Cfg.Teleport.groundWaitSecs, target.X, target.Z))
-                end
+                Extra.tp(label, target, { exact = false, avoidWater = true, settle = Cfg.Teleport.settleSecs })
             end
-            r.AssemblyLinearVelocity = Vector3.zero
         end)
-        if r.Parent then r.Anchored = false end
-        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
         Teleporting = false
         if not ok then log("teleport failed: " .. tostring(err)) end
     end)
@@ -2713,11 +2935,11 @@ function Extra.scanIslands()
             end
             local n0, s0 = counts()
             local total, done = 0, 0
-            for _, isl in ipairs(Cfg.Islands) do if islandTarget(isl) then total += 1 end end
+            for _, isl in ipairs(Cfg.Islands) do if not isl.noTour and islandTarget(isl) then total += 1 end end
             log("scan islands: " .. total .. " islands, " .. n0 .. " zone names / " .. s0 .. " spots known so far")
             local ring = Cfg.Zones.scanRing
             for _, isl in ipairs(Cfg.Islands) do
-                local target = islandTarget(isl)
+                local target = (not isl.noTour) and islandTarget(isl) or nil
                 if target then
                     done += 1
                     local spots = { Vector3.new(target.X, target.Y, target.Z) }
@@ -2755,12 +2977,12 @@ function Extra.scanIslandsTour()
         local home = r0.CFrame
         local ok, err = pcall(function()
             local total, done = 0, 0
-            for _, isl in ipairs(Cfg.Islands) do if islandTarget(isl) then total += 1 end end
+            for _, isl in ipairs(Cfg.Islands) do if not isl.noTour and islandTarget(isl) then total += 1 end end
             local n0 = 0
             for _ in pairs(ZoneCache) do n0 += 1 end
             log("scan tour: visiting " .. total .. " islands, you will be put back where you are now at the end")
             for _, isl in ipairs(Cfg.Islands) do
-                if islandTarget(isl) then
+                if not isl.noTour and islandTarget(isl) then
                     done += 1
                     islandTeleport(isl)
                     local t0 = os.clock()
@@ -2809,43 +3031,13 @@ local function zoneTeleport(zoneName)
     end
     Teleporting = true
     task.spawn(function()
-        local origin = r.CFrame
-        local finalPos = nil
         local ok, err = pcall(function()
-            r.AssemblyLinearVelocity = Vector3.zero
-            local topY = target.Y + part.Size.Y / 2 + Cfg.Zones.rayLift
-            pcall(function() LocalPlayer:RequestStreamAroundAsync(Vector3.new(target.X, target.Y, target.Z), 6) end)
-            r.CFrame = CFrame.new(target.X, topY, target.Z)
-            r.Anchored = true
             -- land inside the zone volume: a fishing zone only counts when you stand in it (above it or under it you are outside)
-            local hit = waitForGround(target.X, topY, target.Z, Cfg.Teleport.groundWaitSecs,
-                target.Y - part.Size.Y / 2 - 20, target.Y + part.Size.Y / 2 + 20)
-            if hit then
-                local use, note = hit, ""
-                if hit.Material == Enum.Material.Water then
-                    local dry = dryGround(target.X, topY, target.Z, hit)
-                    if dry then
-                        use = dry
-                        local dx, dz = dry.Position.X - target.X, dry.Position.Z - target.Z
-                        note = string.format(", the zone is water so you were moved %.0f studs to the nearest dry ground", math.sqrt(dx * dx + dz * dz))
-                    else
-                        note = string.format(", no dry ground within %d studs, so you are in the water", Cfg.Teleport.waterSearchMax)
-                    end
-                end
-                local land = use.Position + Vector3.new(0, 3, 0)
-                r.CFrame = CFrame.new(land)
-                finalPos = land
-                log(string.format("zone %s: landed at Vector3.new(%.1f, %.1f, %.1f) on %s%s", zoneName, land.X, land.Y, land.Z,
-                    use.Material.Name, note))
-            else
-                r.CFrame = origin
-                log(string.format("zone %s: no ground streamed in within %d s at X %.1f Z %.1f, returned you to where you started",
-                    zoneName, Cfg.Teleport.groundWaitSecs, target.X, target.Z))
-            end
-            r.AssemblyLinearVelocity = Vector3.zero
+            Extra.tp("zone " .. zoneName, target, {
+                expectY = target.Y, window = part.Size.Y / 2 + 20, lift = part.Size.Y / 2 + Cfg.Zones.rayLift,
+                avoidWater = true,
+            })
         end)
-        if r.Parent then r.Anchored = false end
-        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
         Teleporting = false
         if not ok then log("zone teleport failed: " .. tostring(err)) end
     end)
@@ -3332,10 +3524,10 @@ do
             local home = r0.CFrame
             local ok, err = pcall(function()
                 local total, done = 0, 0
-                for _, isl in ipairs(Cfg.Islands) do if islandTarget(isl) then total += 1 end end
+                for _, isl in ipairs(Cfg.Islands) do if not isl.noTour and islandTarget(isl) then total += 1 end end
                 log("scan rods: visiting " .. total .. " islands and noting every rod for sale, you will be put back at the end")
                 for _, isl in ipairs(Cfg.Islands) do
-                    if islandTarget(isl) then
+                    if not isl.noTour and islandTarget(isl) then
                         done += 1
                         islandTeleport(isl)
                         local t0 = os.clock()
@@ -3390,10 +3582,10 @@ do
             local home = r0.CFrame
             local ok, err = pcall(function()
                 local total, done = 0, 0
-                for _, isl in ipairs(Cfg.Islands) do if islandTarget(isl) then total += 1 end end
+                for _, isl in ipairs(Cfg.Islands) do if not isl.noTour and islandTarget(isl) then total += 1 end end
                 log("scan npcs: visiting " .. total .. " islands and listing every NPC, you will be put back at the end")
                 for _, isl in ipairs(Cfg.Islands) do
-                    if islandTarget(isl) then
+                    if not isl.noTour and islandTarget(isl) then
                         done += 1
                         islandTeleport(isl)
                         local t0 = os.clock()
@@ -4506,6 +4698,248 @@ function Extra.dumpGame()
     end)
 end
 
+-- Instant Cast: the game's own call, without the charge. [ReplicatedStorage.shared.modules.fishing.rodresources.rodClient, game_dump_cast.txt
+-- line 28065: FishingRod/Cast:InvokeServer(math.clamp(power, 0, 100), perfect) with perfect = (96 - 2 * r <= power), r = random 1.5 .. 3.0, so
+-- power 93 and up is perfect for every roll]. The client only starts a cast when the rod is not casted and its state is below Casting (4).
+-- What the server checks beyond that is not known: a refusal shows in Dev > Instant as result=false/nil.
+function Extra.instantCast()
+    local rod = equippedRod()
+    if not rod then return end
+    local vals = rod:FindFirstChild("values")
+    local st = vals and vals:FindFirstChild("state")
+    local cst = vals and vals:FindFirstChild("casted")
+    if (cst and cst.Value == true) or (st and type(st.Value) == "number" and st.Value >= 4) then
+        trace("instant cast: the rod is busy (state " .. tostring(st and st.Value) .. "), waiting")
+        lastCastAt = os.clock() - Cfg.CastStepSecs + 1.0
+        return
+    end
+    local power = math.clamp(math.floor(Cfg.Cast.instantPower + 0.5), 1, 100)
+    local perfect = power >= 93
+    lastCastAt = os.clock()
+    castingNow = true
+    local ok, res = callRemote("Function", "FishingRod/Cast", power, perfect)
+    castingNow = false
+    trace(string.format("instant cast: power %d, perfect %s -> pcall=%s result=%s", power, tostring(perfect), tostring(ok), tostring(res)))
+    if ok and res then
+        Run.castMiss = 0
+        lineOut = true
+        lineOutAt = os.clock()
+    else
+        lineOut = false
+        lastCastAt = os.clock() - Cfg.CastStepSecs + 1.0
+    end
+end
+
+-- Names from the roulette pages (fisch-rods-roulette.html and fisch-roulette.html, the bestiary locations).
+Extra.allRods = {
+    "Abaia's Spite",
+    "Abyssal Specter Rod",
+    "Anchor & Chain",
+    "Ancient Idol Rod",
+    "Apollo's Sunshot",
+    "Arctic Rod",
+    "Auric Rod",
+    "Aurora Rod",
+    "Avalanche Rod",
+    "Azure of Lagoon",
+    "Bellona's Waraxe",
+    "Blade of Glorp",
+    "Blazebringer Rod",
+    "Bloomspire: Blooming Splendor",
+    "Bloomspire: Twisted Toxins",
+    "Boreal Rod",
+    "Breeze Caster",
+    "Brine-Infused Rod",
+    "Boom Ball",
+    "Carbon Rod",
+    "Carrot Rod",
+    "Celestial Rod",
+    "Cerulean Fang Rod",
+    "Challengers Rod",
+    "Champions Rod",
+    "Chasm-Stalker",
+    "Cinder Block Rod",
+    "Coral Rod",
+    "Cryolash Rod",
+    "Crystalized Rod",
+    "Cusk Purger",
+    "Daybreaker Rod",
+    "Dead Man's Rod",
+    "Decayed Rod",
+    "Depthseeker Rod",
+    "Destiny Rod",
+    "Dreambreaker",
+    "Duskwire Rod",
+    "Eidolon Rod",
+    "Elder Mossripper",
+    "Ethereal Prism Rod",
+    "Evil Pitchfork",
+    "Fabulous Rod",
+    "Fallen Rod",
+    "Fast Rod",
+    "Firefly Rod",
+    "Flimsy Rod",
+    "Fortune Rod",
+    "Free Spirit Rod",
+    "Friendly Rod",
+    "Frog Rod",
+    "Fungal Rod",
+    "Gardenkeeper Rod",
+    "Great Dreamer Rod",
+    "Great Rod of Oscar",
+    "Hades' Soul-Scythe",
+    "Heaven's Rod",
+    "Ice Warpers Rod",
+    "Igneous Rupturer",
+    "Kings Rod",
+    "Leviathan's Fang Rod",
+    "Long Rod",
+    "Lost Rod",
+    "Lucid Rod",
+    "Lucky Rod",
+    "Luminescent Oath",
+    "Luminous Rod",
+    "Marrow Rod",
+    "Magma Rod",
+    "Magnet Rod",
+    "Merlin Staff",
+    "Meteoric Rod",
+    "Midas Rod",
+    "Mythical Rod",
+    "Nico's Yarncaster Rod",
+    "No-Life Rod",
+    "Nocturnal Rod",
+    "Olympian Godbreaker",
+    "Onirifalx",
+    "Phoenix Rod",
+    "Pinion's Aria",
+    "Plaguereaver",
+    "Plastic Rod",
+    "Poseidon Rod",
+    "Poseidon's Lance",
+    "Precision Rod",
+    "Rainbow Cluster Rod",
+    "Random Rod",
+    "Rapid Rod",
+    "Reinforced Rod",
+    "Requiem Rod",
+    "Resourceful Rod",
+    "Riptide Rod",
+    "Rod of the Depths",
+    "Rod of the Eternal King",
+    "Rod of the Exalted One",
+    "Rod of the Forgotten Fang",
+    "Rod of the Singularity",
+    "Rod of the Zenith",
+    "Ruinous Oath",
+    "Scalding Hook",
+    "Scarlet Spincaster",
+    "Scavenger Rod",
+    "Scurvy Rod",
+    "Seasons Rod",
+    "Seraphic Rod",
+    "Spirit of the Forest",
+    "Spiritbinder",
+    "Splitbranch Twig",
+    "Steady Rod",
+    "Stellarwave Melody",
+    "Stone Rod",
+    "Summit Rod",
+    "Sunken Rod",
+    "Sweet-Stinger",
+    "Tempest Rod",
+    "Titanium Rod",
+    "Thalassar Ruin",
+    "Terrotrapper",
+    "Tidemourner",
+    "Toxic Spire Rod",
+    "Toxinburst Rod",
+    "Training Rod",
+    "Tranquility Rod",
+    "Treasure Rod",
+    "Trident Rod",
+    "Verdant Oath",
+    "Verdant Shear Rod",
+    "Vineweaver Rod",
+    "Volcanic Rod",
+    "Voyager Rod",
+    "Wicked Fang Rod",
+    "Wildflower Rod",
+    "Wind Elemental",
+    "Wisdom Rod",
+    "Zeus Rod",
+    "Zeus Thundermaul",
+}
+Extra.bestiary = {
+    "Moosewood",
+    "Roslit Bay",
+    "Roslit Volcano",
+    "Terrapin Island",
+    "Snowcap Island",
+    "Sunstone Island",
+    "Mushgrove Swamp",
+    "Carrot Garden",
+    "Forsaken Shores",
+    "Keeper's Altar",
+    "Ancient Isle",
+    "Ancient Archives",
+    "Grand Reef",
+    "Cursed Isle",
+    "Treasure Island",
+    "Castaway Cliffs",
+    "The Arch",
+    "Mineshaft",
+    "The Ocean",
+    "Blue Moon",
+    "Atlantean Storm",
+    "Atlantis",
+    "Kraken Pool",
+    "Ethereal Abyss",
+    "Lost Jungle",
+    "Living Garden",
+    "Nectar Den",
+    "Toxic Grove",
+    "Snowburrow",
+    "Boreal Pines",
+    "Glacial Grotto",
+    "Frigid Cavern",
+    "Cryogenic Canal",
+    "Overgrowth Caves",
+    "Vertigo",
+    "The Depths",
+    "Crystal Cove",
+    "Outer Deep",
+    "Desolate Deep",
+    "Brine Pool",
+    "Luminescent Cavern",
+    "Crimson Cavern",
+    "Cultist Lair",
+    "Volcanic Vents",
+    "Challenger's Deep",
+    "Abyssal Zenith",
+    "Calm Zone",
+    "Veil of the Forsaken",
+    "Obsidian Trench",
+    "Tidefall",
+    "Coral Bastion",
+    "Collapsed Ruins",
+    "Crowned Ruins",
+    "Sunken Reliquary",
+    "Skycrest",
+    "Above The Clouds",
+    "Everturn Forest",
+    "Drylands",
+    "Scoria Reach",
+    "Scoria Mines",
+    "Astral Observatory",
+    "Apollo's Song of Light",
+    "Bellona's Frenzy of War",
+    "Poseidon's Storm of Floods",
+    "Zeus's Thunder of Chaos",
+    "Hades' Underworld of Indefinite",
+    "Olympian Fissure",
+}
+
 --==================== SAVED SPOTS, PLACES, CAST DUMP ====================
 -- Places: the NPCs found by game_dump_tree.txt (ProximityPrompts with action Talk, runtime positions, build of the dump). Almost all stand in
 -- Moosewood; Spirit of Light and the second Lantern Keeper are far away.
@@ -4562,32 +4996,15 @@ end
 
 -- Teleport to a point and stand on the surface found inside a height window around it (lowY..highY), or exactly on it (exact = true,
 -- used for saved spots). Same safeguards as the island and zone teleports: stream the map, wait for ground, hold the landing.
-function Extra.landAt(label, pos, exact)
+function Extra.landAt(label, pos, exact, trust)
     local r = root()
     if not r or Teleporting then return end
     Teleporting = true
     task.spawn(function()
-        local origin = r.CFrame
-        local finalPos = nil
         local ok, err = pcall(function()
-            r.AssemblyLinearVelocity = Vector3.zero
-            pcall(function() LocalPlayer:RequestStreamAroundAsync(pos, 6) end)
-            r.CFrame = CFrame.new(pos.X, pos.Y + 60, pos.Z)
-            r.Anchored = true
-            local hit = waitForGround(pos.X, pos.Y + 60, pos.Z, Cfg.Teleport.groundWaitSecs, pos.Y - 30, pos.Y + 30)
-            if hit then
-                finalPos = exact and pos or (hit.Position + Vector3.new(0, 3, 0))
-                r.CFrame = CFrame.new(finalPos)
-                log(string.format("teleport %s: landed at Vector3.new(%.1f, %.1f, %.1f) on %s%s", label, finalPos.X, finalPos.Y, finalPos.Z,
-                    hit.Material.Name, exact and " (saved spot)" or ""))
-            else
-                r.CFrame = origin
-                log(string.format("teleport %s: no ground streamed in within %d s, returned you to where you started", label, Cfg.Teleport.groundWaitSecs))
-            end
-            r.AssemblyLinearVelocity = Vector3.zero
+            Extra.tp(label, pos, { exact = exact or trust, useTarget = exact, trust = trust, expectY = pos.Y, window = 30,
+                lift = trust and 0 or 60, groundSecs = trust and 6 or nil, allowFall = trust })
         end)
-        if r.Parent then r.Anchored = false end
-        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
         Teleporting = false
         if not ok then log("teleport failed: " .. tostring(err)) end
     end)
@@ -4640,7 +5057,8 @@ function Extra.locations()
         local p = nil
         local sv = IslandSaves[isl.name]
         if type(sv) == "table" and type(sv[1]) == "number" then p = Vector3.new(sv[1], sv[2], sv[3]) end
-        groups[#groups + 1] = { isl = isl, pos = p or isl.marker or isl.spot, zones = {} }
+        local hp = Extra.hintFor(isl.name)
+        groups[#groups + 1] = { isl = isl, pos = (not isl.deep) and (p or isl.marker or isl.spot or hp) or nil, zones = {} }
     end
     local loose, nz, ns = {}, 0, 0
     local byName = collectZones()
@@ -4673,8 +5091,9 @@ function Extra.locations()
     end
     local labels, map = {}, {}
     for _, g in ipairs(groups) do
-        labels[#labels + 1] = g.isl.name
-        map[g.isl.name] = { kind = "island", isl = g.isl }
+        local gl = g.isl.label or g.isl.name
+        labels[#labels + 1] = gl
+        map[gl] = { kind = "island", isl = g.isl }
         table.sort(g.zones)
         for _, zn in ipairs(g.zones) do
             local l = "   > " .. zn
@@ -4693,8 +5112,878 @@ function Extra.locations()
         labels[#labels + 1] = l
         map[l] = { kind = "place", name = pl[1], key = l, pos = Vector3.new(pl[2], pl[3], pl[4]) }
     end
+    -- Bestiary locations that no island or zone above stands for. They have no known position: go there once and press Save My Spot Here.
+    local function norm(s)
+        s = string.lower(s)
+        s = string.gsub(s, "[^%w ]", "")
+        s = string.gsub(s, "^the ", "")
+        s = string.gsub(s, " island$", "")
+        return s
+    end
+    local known = {}
+    for _, g in ipairs(groups) do known[#known + 1] = norm(g.isl.name) end
+    if byName then for zn in pairs(byName) do known[#known + 1] = norm(zn) end end
+    for _, bn in ipairs(Extra.bestiary) do
+        local nb, matched = norm(bn), false
+        for _, k in ipairs(known) do
+            if nb == k or string.sub(nb, 1, #k + 1) == k .. " " or string.sub(k, 1, #nb + 1) == nb .. " " then matched = true break end
+        end
+        if not matched then
+            local l = "   # " .. bn
+            labels[#labels + 1] = l
+            local ent = { kind = "place", name = bn, key = l, bestiary = true }
+            -- a scanned position (Discover Locations) or an unverified web hint makes the bestiary entry teleportable; the saved spot wins
+            local f = Extra.found and Extra.found[bn]
+            if f and type(f[1]) == "number" and type(f[2]) == "number" and type(f[3]) == "number" then
+                ent.pos, ent.trust, ent.src = Vector3.new(f[1], f[2], f[3]), true, "scanned part"
+            else
+                local hp, hsrc = Extra.hintFor(bn)
+                if hp then ent.pos, ent.trust, ent.src = hp, true, "UNVERIFIED web hint (" .. tostring(hsrc) .. ")" end
+            end
+            map[l] = ent
+        end
+    end
     return labels, map, nz, ns
 end
+
+--==================== DISCOVERY, CHESTS, ESP (build 20261211001) ====================
+-- Everything below lives in the Extra table (the main chunk is at its limit of top-level locals). Written from the code, NOT run in
+-- game: what is read from the game and what is a guess is said in Cfg.Chest and Cfg.Esp, and every automatic step logs what it did.
+
+-- Runs fn, logs a failure at most every 30 s per name instead of dying silently.
+function Extra.safe(name, fn, ...)
+    local ok, err = pcall(fn, ...)
+    if not ok then noteEvery("err_" .. name, 30, name .. " failed: " .. tostring(err)) end
+    return ok
+end
+
+function Extra.hasAny(text, list)
+    for _, w in ipairs(list) do
+        if string.find(text, w, 1, true) then return true end
+    end
+    return false
+end
+
+function Extra.words(text)
+    local out = {}
+    for piece in string.gmatch(string.lower(tostring(text or "")), "[^,]+") do
+        local w = string.gsub(piece, "^%s+", "")
+        w = string.gsub(w, "%s+$", "")
+        if w ~= "" then out[#out + 1] = w end
+    end
+    return out
+end
+
+function Extra.compact(s)
+    return (string.gsub(string.lower(tostring(s)), "[^%w]", ""))
+end
+
+-- Discover Locations ----------------------------------------------------------------
+-- Names of locations -> position of a part or model of that name in the loaded map (Workspace.world, .zones, .active). Fishing zone
+-- volumes are skipped (zones have their own teleport). Kept in fisch_found.json; islandTarget and the bestiary entries use it after
+-- the live spawn paths and before web hints. A name only turns up when the part exists under that name: nothing is guessed.
+Extra.found = {}
+function Extra.loadFound()
+    if not (isfile and readfile) then return end
+    local ok, data = pcall(function()
+        if isfile(Cfg.FoundFile) then return HttpService:JSONDecode(readfile(Cfg.FoundFile)) end
+        return nil
+    end)
+    if ok and type(data) == "table" then Extra.found = data end
+end
+function Extra.persistFound()
+    if writefile then pcall(writefile, Cfg.FoundFile, HttpService:JSONEncode(Extra.found)) end
+end
+Extra.loadFound()
+
+function Extra.discover()
+    if Extra.discovering then log("discover: already running") return end
+    Extra.discovering = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local want = {}
+            for _, isl in ipairs(Cfg.Islands) do want[Extra.compact(isl.name)] = isl.name end
+            for _, b in ipairs(Extra.bestiary) do want[Extra.compact(b)] = b end
+            local zf = resolve(Workspace, Cfg.Zones.path)
+            local added, seen = 0, 0
+            for _, folderName in ipairs({ "world", "zones", "active" }) do
+                local f = Workspace:FindFirstChild(folderName)
+                if f then
+                    for i, d in ipairs(f:GetDescendants()) do
+                        seen += 1
+                        if d:IsA("BasePart") or d:IsA("Model") then
+                            local loc = want[Extra.compact(d.Name)]
+                            if loc and not (zf and d:IsDescendantOf(zf)) and not Extra.found[loc] then
+                                local pos = d:IsA("BasePart") and d.Position or d:GetPivot().Position
+                                Extra.found[loc] = { pos.X, pos.Y, pos.Z, d:GetFullName() }
+                                added += 1
+                                log(string.format("discover: %s at Vector3.new(%.1f, %.1f, %.1f) from %s", loc, pos.X, pos.Y, pos.Z, d:GetFullName()))
+                            end
+                        end
+                        if i % 1500 == 0 then task.wait() end
+                    end
+                end
+            end
+            if added > 0 then Extra.persistFound() end
+            local total = 0
+            for _ in pairs(Extra.found) do total += 1 end
+            log(string.format("discover: looked at %d instances, %d new location positions, %d known in all. Locations that are not in the loaded map yet need a visit first (Scan Islands Tour).", seen, added, total))
+            if zoneListHook then pcall(zoneListHook) end
+        end)
+        Extra.discovering = false
+        if not ok then log("discover failed: " .. tostring(err)) end
+    end)
+end
+
+-- Teleport diagnosis: what is under you and what the teleport will see. Writes tp_diagnose.txt.
+function Extra.tpDiagnose()
+    local r = root()
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not r then log("tp diagnose: no character") return end
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    add(string.format("position Vector3.new(%.1f, %.1f, %.1f)", r.Position.X, r.Position.Y, r.Position.Z))
+    add("seated: " .. tostring(hum ~= nil and hum.SeatPart ~= nil) .. ", anchored: " .. tostring(r.Anchored))
+    add("FallenPartsDestroyHeight " .. tostring(Workspace.FallenPartsDestroyHeight) .. ", StreamingEnabled " .. tostring(Workspace.StreamingEnabled))
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.IgnoreWater = false
+    local skip = { c }
+    params.FilterDescendantsInstances = skip
+    local origin = r.Position + Vector3.new(0, 20, 0)
+    for i = 1, 12 do
+        local hit = Workspace:Raycast(origin, Vector3.new(0, -Cfg.Teleport.rayLength, 0), params)
+        if not hit then add("layer " .. i .. ": nothing below") break end
+        local inst = hit.Instance
+        local zonesF, activeF = Workspace:FindFirstChild("zones"), Workspace:FindFirstChild("active")
+        local why = {}
+        if not inst.CanCollide then why[#why + 1] = "not collidable" end
+        if zonesF and inst:IsDescendantOf(zonesF) then why[#why + 1] = "under Workspace.zones" end
+        if activeF and inst:IsDescendantOf(activeF) then why[#why + 1] = "under Workspace.active" end
+        add(string.format("layer %d: %s | %s | height %.1f | %s", i, inst:GetFullName(), hit.Material.Name, hit.Position.Y,
+            #why > 0 and ("skipped by the landing: " .. table.concat(why, ", ")) or "standable"))
+        skip[#skip + 1] = inst
+        params.FilterDescendantsInstances = skip
+    end
+    if writefile then pcall(writefile, "tp_diagnose.txt", table.concat(lines, "\n")) end
+    for _, l in ipairs(lines) do log("tp diagnose: " .. l) end
+end
+
+-- Chests ----------------------------------------------------------------------------
+Extra.promptSeen = setmetatable({}, { __mode = "k" })
+Extra.looted = setmetatable({}, { __mode = "k" })
+Extra.mapTried = setmetatable({}, { __mode = "k" })
+
+function Extra.chestHook()
+    if Extra.chestConn then return end
+    Extra.chestConn = Workspace.DescendantAdded:Connect(function(d)
+        if d:IsA("ProximityPrompt") then Extra.promptSeen[d] = os.clock() end
+    end)
+    task.spawn(function()
+        for i, d in ipairs(Workspace:GetDescendants()) do
+            if d:IsA("ProximityPrompt") and not Extra.promptSeen[d] then Extra.promptSeen[d] = os.clock() end
+            if i % 2000 == 0 then task.wait() end
+        end
+    end)
+end
+function Extra.chestUnhook()
+    if Extra.chestConn then pcall(function() Extra.chestConn:Disconnect() end) Extra.chestConn = nil end
+end
+
+function Extra.promptBlob(p)
+    local parts = { string.lower(p.ObjectText or ""), string.lower(p.ActionText or "") }
+    local n = p.Parent
+    for _ = 1, 4 do
+        if not n or n == Workspace then break end
+        parts[#parts + 1] = string.lower(n.Name)
+        n = n.Parent
+    end
+    return table.concat(parts, " | ")
+end
+
+function Extra.promptPos(p)
+    local par = p.Parent
+    if par and par:IsA("BasePart") then return par.Position end
+    if par and par:IsA("Attachment") then return par.WorldPosition end
+    local m = par and par:FindFirstAncestorWhichIsA("Model")
+    if m then return m:GetPivot().Position end
+    return nil
+end
+
+-- kind "sunken" / "treasure" / nil; near + radius limit the list to a place. Nearest first (to near, else to you).
+-- Sunken = the prompt's names contain one of Cfg.Chest.sunkenNames, or a sunken announcement is fresh (then any new chest counts).
+function Extra.chestList(kind, near, radius)
+    local C = Cfg.Chest
+    local out = {}
+    local npcs = resolve(Workspace, "world.npcs")
+    local fresh = Extra.sunkenAt ~= nil and (os.clock() - Extra.sunkenAt) <= C.announceWindowSecs
+    for p in pairs(Extra.promptSeen) do
+        if p.Parent and p:IsDescendantOf(Workspace) and not Extra.looted[p] and not (npcs and p:IsDescendantOf(npcs)) then
+            local blob = Extra.promptBlob(p)
+            if Extra.hasAny(blob, C.chestNames) then
+                local named = Extra.hasAny(blob, C.sunkenNames)
+                local isSunken = named or fresh
+                local want = true
+                if kind == "sunken" then want = isSunken elseif kind == "treasure" then want = not named end
+                local pos = want and Extra.promptPos(p) or nil
+                if pos and (not near or (pos - near).Magnitude <= radius) then
+                    out[#out + 1] = { prompt = p, pos = pos, sunken = isSunken, blob = blob }
+                end
+            end
+        end
+    end
+    local ref = near or (root() and root().Position) or Vector3.zero
+    table.sort(out, function(a, b) return (a.pos - ref).Magnitude < (b.pos - ref).Magnitude end)
+    return out
+end
+
+-- Moves to an already loaded point without anchoring (an anchored move does not replicate).
+function Extra.hop(pos)
+    local r = root()
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not r then return false end
+    Extra.unseat(hum)
+    r.Anchored = false
+    r.AssemblyLinearVelocity = Vector3.zero
+    r.CFrame = CFrame.new(pos)
+    task.wait(0.2)
+    return true
+end
+
+-- Presses a prompt the way the NPC dialogs were opened (InputHoldBegin / InputHoldEnd, verified live for Talk prompts), with
+-- fireproximityprompt as a second input from the second try. A prompt that disappears or turns off counts as opened.
+function Extra.openPrompt(p)
+    local C = Cfg.Chest
+    local t0 = os.clock()
+    for i = 1, C.openTries do
+        if os.clock() - t0 > C.perChestSecs then break end
+        if not (p.Parent and p.Enabled) then return true, "prompt gone before the input" end
+        local r = root()
+        if not r then return false, "no character" end
+        local pos = Extra.promptPos(p)
+        if pos and (pos - r.Position).Magnitude > math.max(4, p.MaxActivationDistance - 2) then
+            Extra.hop(pos + Vector3.new(0, 3, 0))
+            task.wait(0.3)
+        end
+        local pok, perr = pcall(function()
+            p:InputHoldBegin()
+            task.wait(p.HoldDuration + 0.15)
+            p:InputHoldEnd()
+        end)
+        if not pok then log("chest: the prompt input failed: " .. tostring(perr)) end
+        if fireproximityprompt and i >= 2 then pcall(fireproximityprompt, p) end
+        local t1 = os.clock()
+        while os.clock() - t1 < 1.5 do
+            if not p.Parent then return true, "prompt removed after input " .. i end
+            if not p.Enabled then return true, "prompt disabled after input " .. i end
+            task.wait(0.1)
+        end
+    end
+    return false, "prompt still active after " .. C.openTries .. " inputs"
+end
+
+function Extra.lootChests(list, label)
+    local looted, n = 0, 0
+    for _, ch in ipairs(list) do
+        if not Run.alive or n >= Cfg.Chest.maxPerRun then break end
+        n += 1
+        Extra.looted[ch.prompt] = true
+        local ok, why = Extra.openPrompt(ch.prompt)
+        log(string.format("%s: chest at Vector3.new(%.0f, %.0f, %.0f) %s (%s) [%s]", label, ch.pos.X, ch.pos.Y, ch.pos.Z,
+            ok and "opened" or "NOT confirmed", why, string.sub(ch.blob, 1, 90)))
+        if ok then looted += 1 end
+    end
+    return looted
+end
+
+-- A chest trip: pauses the cast loop (Teleporting), runs fn, goes back to where you were and equips the rod again.
+-- Skipped while a cast, shake or reel is going on (a line that has been out longer than LineWaitSecs counts as stale).
+function Extra.chestTrip(label, fn)
+    if Teleporting or Extra.chestBusy then return false end
+    if reelActive() or shakeShowing() or castingNow then return false end
+    if lineOut and os.clock() - lineOutAt < Cfg.LineWaitSecs then return false end
+    local r0 = root()
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not r0 or not hum or hum.Health <= 0 then return false end
+    Extra.chestBusy, Teleporting = true, true
+    local origin = r0.Position
+    local ok, err = pcall(fn)
+    if not ok then log(label .. " trip failed: " .. tostring(err)) end
+    if State.ChestReturn and Run.alive then
+        pcall(Extra.tp, label .. " back", origin, { exact = true, useTarget = true, expectY = origin.Y, window = 40, allowFall = true, lift = 0, groundSecs = 8 })
+    end
+    pcall(doEquip)
+    Teleporting, Extra.chestBusy = false, false
+    return true
+end
+
+-- Treasure map -----------------------------------------------------------------------
+function Extra.findMaps()
+    local list = {}
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    for _, holder in ipairs({ character(), bp }) do
+        if holder then
+            for _, t in ipairs(holder:GetChildren()) do
+                if t:IsA("Tool") and Extra.hasAny(string.lower(t.Name), Cfg.Chest.mapNames) then list[#list + 1] = t end
+            end
+        end
+    end
+    return list
+end
+
+function Extra.guiTexts()
+    local out, n = {}, 0
+    local pg = playerGui()
+    if not pg then return out end
+    for _, d in ipairs(pg:GetDescendants()) do
+        if d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+            n += 1
+            if n > 6000 then break end
+            if d.Text ~= "" and guiShowing(d) then out[d] = d.Text end
+        end
+    end
+    return out
+end
+
+-- Three numbers in a short text that has an X/Y/Z or a comma. "??" is what the guides say an unfixed map shows for Y and Z.
+function Extra.coordFromText(s)
+    if type(s) ~= "string" or #s > 200 then return nil end
+    if string.find(s, "??", 1, true) then return nil, "unfixed" end
+    if not (string.find(s, "[XxYyZz]") or string.find(s, ",")) then return nil end
+    local nums = {}
+    for n in string.gmatch(s, "%-?%d+%.?%d*") do
+        local v = tonumber(n)
+        if v then nums[#nums + 1] = v end
+    end
+    if #nums ~= 3 then return nil end
+    for _, v in ipairs(nums) do
+        if math.abs(v) > 100000 then return nil end
+    end
+    return Vector3.new(nums[1], nums[2], nums[3])
+end
+
+-- Where the map's coordinate can be: attributes and values of the tool, texts inside the tool, the tool's name, and any text in
+-- PlayerGui that is new or changed since `before` was taken (the map's own screen). A coordinate within 20 studs of you is the HUD
+-- echoing your own position and is ignored. Which of these the game really uses is NOT known: the source is logged.
+function Extra.readMapCoords(tool, before)
+    local r = root()
+    local unfixed = false
+    local function try(text, src)
+        local v, why = Extra.coordFromText(text)
+        if why == "unfixed" then unfixed = true end
+        if v and not (r and (v - r.Position).Magnitude < 20) then return v, src end
+        return nil
+    end
+    local v, src = try(tool.Name, "tool name")
+    if v then return v, src end
+    for k, val in pairs(tool:GetAttributes()) do
+        if typeof(val) == "Vector3" then
+            if not (r and (val - r.Position).Magnitude < 20) then return val, "attribute " .. k end
+        elseif type(val) == "string" then
+            v, src = try(val, "attribute " .. k)
+            if v then return v, src end
+        end
+    end
+    for _, d in ipairs(tool:GetDescendants()) do
+        if d:IsA("Vector3Value") then
+            if not (r and (d.Value - r.Position).Magnitude < 20) then return d.Value, d:GetFullName() end
+        elseif d:IsA("StringValue") then
+            v, src = try(d.Value, d:GetFullName())
+            if v then return v, src end
+        elseif d:IsA("TextLabel") or d:IsA("TextButton") then
+            v, src = try(d.Text, d:GetFullName())
+            if v then return v, src end
+        end
+    end
+    for d, text in pairs(Extra.guiTexts()) do
+        if before[d] ~= text then
+            v, src = try(text, d:GetFullName())
+            if v then return v, src end
+        end
+    end
+    return nil, unfixed and "unfixed" or "no coordinate found"
+end
+
+function Extra.equipMapAndRead(tool)
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if not hum then return nil, "no character" end
+    local before = Extra.guiTexts()
+    hum:EquipTool(tool)
+    task.wait(0.7)
+    return Extra.readMapCoords(tool, before)
+end
+
+function Extra.readMapOnly()
+    local maps = Extra.findMaps()
+    if #maps == 0 then log("treasure: no Treasure Map in the backpack (names containing: " .. table.concat(Cfg.Chest.mapNames, ", ") .. ")") return end
+    local pos, src = Extra.equipMapAndRead(maps[1])
+    if pos then
+        log(string.format("treasure: %s shows Vector3.new(%.0f, %.0f, %.0f), read from %s", maps[1].Name, pos.X, pos.Y, pos.Z, tostring(src)))
+    elseif src == "unfixed" then
+        log("treasure: " .. maps[1].Name .. " shows ?? for the coordinate, the map has to be fixed by Jack Marrow first")
+    else
+        log("treasure: " .. maps[1].Name .. ": " .. tostring(src) .. ". Press Probe Treasure Map to write what the map is made of.")
+    end
+    pcall(doEquip)
+end
+
+function Extra.mapProbe()
+    local maps = Extra.findMaps()
+    if #maps == 0 then log("treasure probe: no Treasure Map in the backpack") return end
+    local tool = maps[1]
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    local before = Extra.guiTexts()
+    local c = character()
+    local hum = c and c:FindFirstChildOfClass("Humanoid")
+    if hum then hum:EquipTool(tool) end
+    task.wait(0.8)
+    add("tool " .. tool:GetFullName() .. " [" .. tool.ClassName .. "]")
+    for k, val in pairs(tool:GetAttributes()) do add("  attribute " .. k .. " = " .. tostring(val) .. " (" .. typeof(val) .. ")") end
+    for _, d in ipairs(tool:GetDescendants()) do
+        local extra = ""
+        if d:IsA("TextLabel") or d:IsA("TextButton") then extra = " text=" .. string.format("%q", d.Text)
+        elseif d:IsA("StringValue") or d:IsA("NumberValue") or d:IsA("Vector3Value") or d:IsA("IntValue") then extra = " value=" .. tostring(d.Value) end
+        add("  " .. d:GetFullName() .. " [" .. d.ClassName .. "]" .. extra)
+    end
+    add("== text in PlayerGui that is new or changed after equipping ==")
+    for d, text in pairs(Extra.guiTexts()) do
+        if before[d] ~= text then add("  " .. d:GetFullName() .. " text=" .. string.format("%q", text)) end
+    end
+    if writefile then pcall(writefile, Cfg.Chest.mapProbeFile, table.concat(lines, "\n")) end
+    log("treasure probe: " .. #lines .. " lines written to " .. Cfg.Chest.mapProbeFile)
+    pcall(doEquip)
+end
+
+function Extra.treasureStep()
+    local C = Cfg.Chest
+    local maps = Extra.findMaps()
+    if #maps == 0 then
+        noteEvery("treasure_nomap", 180, "treasure: no Treasure Map in the backpack (names containing: " .. table.concat(C.mapNames, ", ") .. ")")
+        return
+    end
+    local tool = nil
+    for _, t in ipairs(maps) do
+        local at = Extra.mapTried[t]
+        if not at or os.clock() - at > C.retrySecs then tool = t break end
+    end
+    if not tool then return end
+    Extra.chestTrip("treasure", function()
+        Extra.mapTried[tool] = os.clock()
+        local pos, src = Extra.equipMapAndRead(tool)
+        if not pos then
+            if src == "unfixed" then
+                log("treasure: " .. tool.Name .. " shows ?? for the coordinate: Jack Marrow has to fix the map first, skipped for " .. C.retrySecs .. " s")
+            else
+                log("treasure: no coordinate read from " .. tool.Name .. " (" .. tostring(src) .. "), skipped for " .. C.retrySecs .. " s. Press Probe Treasure Map.")
+            end
+            return
+        end
+        log(string.format("treasure: map coordinate Vector3.new(%.0f, %.0f, %.0f) read from %s", pos.X, pos.Y, pos.Z, tostring(src)))
+        local ok = Extra.tp("treasure map", pos, { exact = true, expectY = pos.Y, window = 40, allowFall = true, groundSecs = 8 })
+        if not ok then return end
+        local t0, list = os.clock(), {}
+        pcall(function() LocalPlayer:RequestStreamAroundAsync(pos, 3) end)
+        while os.clock() - t0 < C.findSecs do
+            list = Extra.chestList("treasure", pos, C.searchRadius)
+            if #list > 0 then break end
+            task.wait(0.5)
+        end
+        if #list == 0 then
+            log(string.format("treasure: no chest prompt within %d studs of the coordinate after %d s. Stand next to the chest and press Probe Chests Near Me.", C.searchRadius, C.findSecs))
+            return
+        end
+        local n = Extra.lootChests(list, "treasure")
+        log("treasure: " .. n .. " chest(s) opened at the coordinate")
+    end)
+end
+
+-- Sunken chests ----------------------------------------------------------------------
+function Extra.announceCheck(text)
+    if type(text) ~= "string" or #text > 400 then return end
+    local l = string.lower(text)
+    if not (string.find(l, "sunken", 1, true) and (string.find(l, "chest", 1, true) or string.find(l, "treasure", 1, true))) then return end
+    if Extra.announceText == text and Extra.sunkenAt and os.clock() - Extra.sunkenAt < 60 then return end
+    Extra.announceText = text
+    local best, bl = nil, 0
+    for _, isl in ipairs(Cfg.Islands) do
+        local n = string.lower(isl.name)
+        if not isl.deep and #n > bl and string.find(l, n, 1, true) then best, bl = isl, #n end
+    end
+    Extra.sunkenAt, Extra.sunkenIsland, Extra.sunkenSearched = os.clock(), best, nil
+    log("sunken: announcement seen: \"" .. string.sub(text, 1, 120) .. "\" -> island " .. (best and best.name or "NOT recognised (pick it by hand in Chests > Island from the announcement)"))
+end
+
+function Extra.announceHook()
+    if Extra.announceConns then return end
+    local conns = {}
+    Extra.announceConns = conns
+    local function watch(d)
+        if d:IsA("TextLabel") or d:IsA("TextButton") then
+            Extra.announceCheck(d.Text)
+            conns[#conns + 1] = d:GetPropertyChangedSignal("Text"):Connect(function() Extra.announceCheck(d.Text) end)
+        end
+    end
+    local pg = playerGui()
+    if pg then
+        conns[#conns + 1] = pg.DescendantAdded:Connect(function(d) pcall(watch, d) end)
+        task.spawn(function()
+            for i, d in ipairs(pg:GetDescendants()) do
+                if #conns > 6000 then break end
+                pcall(watch, d)
+                if i % 1000 == 0 then task.wait() end
+            end
+        end)
+    end
+    pcall(function()
+        local tcs = game:GetService("TextChatService")
+        conns[#conns + 1] = tcs.MessageReceived:Connect(function(m) Extra.announceCheck(m.Text) end)
+    end)
+end
+function Extra.announceUnhook()
+    if not Extra.announceConns then return end
+    for _, c in ipairs(Extra.announceConns) do pcall(function() c:Disconnect() end) end
+    Extra.announceConns = nil
+end
+
+-- Streams the map in rings around the island (nobody moves) until a sunken chest prompt turns up.
+function Extra.sunkenSearch(isl)
+    local C = Cfg.Chest
+    local center = islandTarget(isl)
+    if not center then log("sunken: " .. isl.name .. " has no position yet (Discover Locations, or save a spot)") return end
+    log("sunken: streaming the map around " .. isl.name .. " to find the chests")
+    local rings, rr = { 0 }, C.ring
+    while rr <= C.ringMax do
+        rings[#rings + 1] = rr
+        rr += C.ring
+    end
+    for _, rad in ipairs(rings) do
+        local n = rad == 0 and 1 or math.max(6, math.floor(rad / 60))
+        for i = 0, n - 1 do
+            if not (Run.alive and State.AutoSunken) and not Extra.manualSearch then return end
+            local a = (i / n) * math.pi * 2
+            local pt = Vector3.new(center.X + math.cos(a) * rad, C.seaY, center.Z + math.sin(a) * rad)
+            pcall(function() LocalPlayer:RequestStreamAroundAsync(pt, 3) end)
+            if #Extra.chestList("sunken") > 0 then return end
+        end
+    end
+    log("sunken: no chest prompt streamed in around " .. isl.name .. " within " .. C.ringMax .. " studs")
+end
+
+function Extra.sunkenStep()
+    local C = Cfg.Chest
+    local list = Extra.chestList("sunken")
+    if #list > 0 then
+        Extra.chestTrip("sunken", function()
+            local n = Extra.lootChests(list, "sunken")
+            log("sunken: " .. n .. " of " .. #list .. " chest(s) opened")
+        end)
+        return
+    end
+    local fresh = Extra.sunkenAt ~= nil and (os.clock() - Extra.sunkenAt) <= C.announceWindowSecs
+    local isl = Extra.sunkenIsland
+    if fresh and isl and Extra.sunkenSearched ~= Extra.sunkenAt and not Extra.searching then
+        Extra.sunkenSearched = Extra.sunkenAt
+        Extra.searching = true
+        task.spawn(function()
+            pcall(Extra.sunkenSearch, isl)
+            Extra.searching = false
+        end)
+    end
+end
+
+function Extra.sunkenManual()
+    local name = Extra.sunkenPick
+    local isl = nil
+    for _, i in ipairs(Cfg.Islands) do
+        if i.name == name then isl = i break end
+    end
+    if not isl then log("sunken: pick an island first") return end
+    Extra.chestHook()
+    Extra.sunkenAt, Extra.sunkenIsland, Extra.sunkenSearched = os.clock(), isl, nil
+    Extra.manualSearch = true
+    pcall(Extra.sunkenSearch, isl)
+    Extra.manualSearch = false
+    local n = #Extra.chestList("sunken")
+    log("sunken: " .. n .. " sunken chest prompt(s) are loaded" .. ((n > 0 and not State.AutoSunken) and ", switch Auto Sunken Chests on to open them" or ""))
+end
+
+function Extra.chestProbe()
+    Extra.chestHook()
+    local r = root()
+    if not r then return end
+    local lines = {}
+    local radius = Cfg.Chest.probeRadius
+    for i, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("ProximityPrompt") then
+            local pos = Extra.promptPos(d)
+            if pos and (pos - r.Position).Magnitude <= radius then
+                local blob = Extra.promptBlob(d)
+                local par = d.Parent
+                local attrs = {}
+                for k, v in pairs(par and par:GetAttributes() or {}) do attrs[#attrs + 1] = k .. "=" .. tostring(v) end
+                lines[#lines + 1] = string.format("%s | action=%q object=%q hold=%s dist=%s enabled=%s | %.0f studs | chest-like=%s sunken-named=%s | parent attrs: %s",
+                    d:GetFullName(), d.ActionText, d.ObjectText, tostring(d.HoldDuration), tostring(d.MaxActivationDistance), tostring(d.Enabled),
+                    (pos - r.Position).Magnitude, tostring(Extra.hasAny(blob, Cfg.Chest.chestNames)), tostring(Extra.hasAny(blob, Cfg.Chest.sunkenNames)),
+                    table.concat(attrs, ", "))
+            end
+        end
+        if i % 2000 == 0 then task.wait() end
+    end
+    table.insert(lines, 1, string.format("ProximityPrompts within %d studs of Vector3.new(%.0f, %.0f, %.0f): %d", radius, r.Position.X, r.Position.Y, r.Position.Z, #lines))
+    if writefile then pcall(writefile, Cfg.Chest.probeFile, table.concat(lines, "\n")) end
+    log("chest probe: " .. (#lines - 1) .. " prompts within " .. radius .. " studs, written to " .. Cfg.Chest.probeFile)
+    for i = 2, math.min(#lines, 8) do log("chest probe: " .. string.sub(lines[i], 1, 200)) end
+end
+
+-- ESP --------------------------------------------------------------------------------
+Extra.espP, Extra.espE = {}, {}
+
+function Extra.espParent()
+    if Extra.espFolder and Extra.espFolder.Parent then return Extra.espFolder end
+    local base = (Library.ScreenGui and Library.ScreenGui.Parent) or playerGui()
+    if not base then return nil end
+    local f = Instance.new("Folder")
+    f.Name = "FischESP"
+    f.Parent = base
+    Extra.espFolder = f
+    return f
+end
+
+function Extra.espTag(adornee, color, w, h)
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "tag"
+    bb.AlwaysOnTop = true
+    bb.Size = UDim2.fromOffset(w, h)
+    bb.StudsOffset = Vector3.new(0, 3.2, 0)
+    bb.Adornee = adornee
+    bb.ResetOnSpawn = false
+    local t = Instance.new("TextLabel")
+    t.Size = UDim2.fromScale(1, 1)
+    t.BackgroundTransparency = 1
+    t.TextColor3 = color
+    t.TextStrokeTransparency = 0.35
+    t.Font = Enum.Font.GothamMedium
+    t.TextSize = 13
+    t.TextYAlignment = Enum.TextYAlignment.Bottom
+    t.Text = ""
+    t.Parent = bb
+    bb.Parent = Extra.espParent()
+    return bb, t
+end
+
+function Extra.espHighlight(adornee, color)
+    local h = Instance.new("Highlight")
+    h.Adornee = adornee
+    h.FillColor = color
+    h.FillTransparency = 0.65
+    h.OutlineColor = Color3.new(1, 1, 1)
+    h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    h.Parent = Extra.espParent()
+    return h
+end
+
+function Extra.espKill(rec)
+    if rec.bb then pcall(function() rec.bb:Destroy() end) end
+    if rec.hl then pcall(function() rec.hl:Destroy() end) end
+end
+
+function Extra.espClear()
+    for k, rec in pairs(Extra.espP) do Extra.espKill(rec) Extra.espP[k] = nil end
+    for k, rec in pairs(Extra.espE) do Extra.espKill(rec) Extra.espE[k] = nil end
+    if Extra.espFolder then pcall(function() Extra.espFolder:Destroy() end) Extra.espFolder = nil end
+end
+
+function Extra.espPlayers()
+    if not (State.EspPlayers and Run.alive) then
+        for k, rec in pairs(Extra.espP) do Extra.espKill(rec) Extra.espP[k] = nil end
+        return
+    end
+    local lr = root()
+    local rows = {}
+    for _, pl in ipairs(Players:GetPlayers()) do
+        if pl ~= LocalPlayer then
+            local ch = pl.Character
+            local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local d = lr and (hrp.Position - lr.Position).Magnitude or 0
+                if d <= Cfg.Esp.maxDist then
+                    rows[#rows + 1] = { pl = pl, ch = ch, hrp = hrp, hum = ch:FindFirstChildOfClass("Humanoid"), d = d }
+                end
+            end
+        end
+    end
+    table.sort(rows, function(a, b) return a.d < b.d end)
+    local S = Library.Scheme
+    local color = (S and S.AccentColor) or Color3.fromRGB(255, 90, 90)
+    local keep = {}
+    for i, row in ipairs(rows) do
+        keep[row.pl] = true
+        local rec = Extra.espP[row.pl]
+        if rec and rec.ch ~= row.ch then Extra.espKill(rec) rec = nil Extra.espP[row.pl] = nil end
+        if not rec then
+            rec = { ch = row.ch }
+            rec.bb, rec.txt = Extra.espTag(row.ch:FindFirstChild("Head") or row.hrp, color, 240, 52)
+            Extra.espP[row.pl] = rec
+        end
+        local wantHL = State.EspHL and i <= Cfg.Esp.maxHighlights
+        if wantHL and not rec.hl then
+            rec.hl = Extra.espHighlight(row.ch, color)
+        elseif not wantHL and rec.hl then
+            pcall(function() rec.hl:Destroy() end)
+            rec.hl = nil
+        end
+        local top, bottom = {}, {}
+        if State.EspName then
+            top[#top + 1] = (row.pl.DisplayName ~= row.pl.Name) and (row.pl.DisplayName .. " (@" .. row.pl.Name .. ")") or row.pl.Name
+        end
+        if State.EspDist then bottom[#bottom + 1] = math.floor(row.d + 0.5) .. " studs" end
+        if State.EspHealth and row.hum then
+            bottom[#bottom + 1] = "HP " .. math.floor(row.hum.Health + 0.5) .. "/" .. math.floor(row.hum.MaxHealth + 0.5)
+        end
+        if State.EspRod then
+            local tool = row.ch:FindFirstChildOfClass("Tool")
+            if tool then bottom[#bottom + 1] = tool.Name end
+        end
+        local text = table.concat(top, " ")
+        if #bottom > 0 then text = text .. (text ~= "" and "\n" or "") .. table.concat(bottom, " | ") end
+        rec.txt.Text = text
+    end
+    for pl, rec in pairs(Extra.espP) do
+        if not keep[pl] then Extra.espKill(rec) Extra.espP[pl] = nil end
+    end
+end
+
+-- Fishing zones the game marks as timed hunts (shared.modules.library.fish.zones, field IsHunt, read live 2026-12-03).
+function Extra.huntNames()
+    if Extra.hunts then return Extra.hunts end
+    Extra.hunts = {}
+    local ok, zones = pcall(function() return require(RS.shared.modules.library.fish.zones) end)
+    if ok and type(zones) == "table" then
+        for name, z in pairs(zones) do
+            if type(name) == "string" and type(z) == "table" and z.IsHunt then Extra.hunts[name] = true end
+        end
+    end
+    return Extra.hunts
+end
+
+function Extra.espEvents()
+    if not (State.EspEvents and Run.alive) then
+        for k, rec in pairs(Extra.espE) do Extra.espKill(rec) Extra.espE[k] = nil end
+        return
+    end
+    local words = Extra.words(Cfg.Esp.eventWords)
+    local targets = {}
+    local function consider(inst)
+        if targets[inst] or inst == Workspace.Terrain or inst == Workspace.CurrentCamera then return end
+        if inst:IsA("Model") and Players:GetPlayerFromCharacter(inst) then return end
+        if #words > 0 and Extra.hasAny(string.lower(inst.Name), words) then targets[inst] = inst.Name end
+    end
+    local zf = resolve(Workspace, Cfg.Zones.path)
+    if zf then
+        local hunts = State.EspHunts and Extra.huntNames() or {}
+        for _, p in ipairs(zf:GetChildren()) do
+            if p:IsA("BasePart") then
+                if hunts[p.Name] then targets[p] = p.Name .. " (hunt zone)" else consider(p) end
+            end
+        end
+    end
+    for _, folderName in ipairs({ "active", "world", "zones" }) do
+        local f = Workspace:FindFirstChild(folderName)
+        if f then
+            for _, ch in ipairs(f:GetChildren()) do consider(ch) end
+        end
+    end
+    for _, ch in ipairs(Workspace:GetChildren()) do consider(ch) end
+
+    local lr = root()
+    local color = Color3.fromRGB(255, 200, 60)
+    local n = 0
+    for inst, label in pairs(targets) do
+        n += 1
+        if n > 40 then break end
+        local adornee
+        if inst:IsA("BasePart") then adornee = inst
+        elseif inst:IsA("Model") then adornee = inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true)
+        else adornee = inst:FindFirstChildWhichIsA("BasePart", true) end
+        if adornee then
+            local rec = Extra.espE[inst]
+            if not rec then
+                rec = {}
+                rec.bb, rec.txt = Extra.espTag(adornee, color, 260, 40)
+                rec.bb.StudsOffset = Vector3.zero
+                if State.EspHL and inst:IsA("Model") then rec.hl = Extra.espHighlight(inst, color) end
+                Extra.espE[inst] = rec
+            end
+            local d = lr and (adornee.Position - lr.Position).Magnitude or 0
+            rec.txt.Text = label .. "\n" .. math.floor(d + 0.5) .. " studs"
+        end
+    end
+    for inst, rec in pairs(Extra.espE) do
+        if not targets[inst] or not inst.Parent then Extra.espKill(rec) Extra.espE[inst] = nil end
+    end
+end
+
+-- Writes what is in the places events show up in, to correct Cfg.Esp.eventWords from the real names.
+function Extra.espProbe()
+    local lines = {}
+    local function add(s) lines[#lines + 1] = s end
+    local function listFolder(label, f)
+        if not f then add("== " .. label .. ": not found ==") return end
+        add("== " .. label .. " (" .. #f:GetChildren() .. " children) ==")
+        for i, ch in ipairs(f:GetChildren()) do
+            if i > 300 then add("  ...") break end
+            add("  " .. ch.ClassName .. " " .. ch.Name)
+        end
+    end
+    listFolder("Workspace", Workspace)
+    listFolder("Workspace.active", Workspace:FindFirstChild("active"))
+    listFolder("Workspace.world", Workspace:FindFirstChild("world"))
+    listFolder("Workspace.zones", Workspace:FindFirstChild("zones"))
+    listFolder(Cfg.Zones.path, resolve(Workspace, Cfg.Zones.path))
+    local hunts = {}
+    for name in pairs(Extra.huntNames()) do hunts[#hunts + 1] = name end
+    table.sort(hunts)
+    add("== fishing zones the game marks IsHunt (" .. #hunts .. ") ==")
+    for _, h in ipairs(hunts) do add("  " .. h) end
+    if writefile then pcall(writefile, Cfg.Esp.probeFile, table.concat(lines, "\n")) end
+    log("esp probe: " .. #lines .. " lines written to " .. Cfg.Esp.probeFile .. ", " .. #hunts .. " hunt zones in the game's zone list")
+end
+
+-- Loops. Started once from the main section.
+function Extra.startChestEspLoops()
+    task.spawn(function()
+        while Run.alive do
+            if State.AutoTreasure then Extra.chestHook() Extra.safe("treasure", Extra.treasureStep) end
+            task.wait(Cfg.Chest.loopSecs)
+        end
+    end)
+    task.spawn(function()
+        while Run.alive do
+            if State.AutoSunken then
+                Extra.chestHook()
+                Extra.announceHook()
+                Extra.safe("sunken", Extra.sunkenStep)
+            end
+            task.wait(Cfg.Chest.loopSecs)
+        end
+    end)
+    task.spawn(function()
+        while Run.alive do
+            Extra.safe("player esp", Extra.espPlayers)
+            Extra.safe("event esp", Extra.espEvents)
+            task.wait(Cfg.Esp.sweepSecs)
+        end
+        pcall(Extra.espClear)
+        pcall(Extra.chestUnhook)
+        pcall(Extra.announceUnhook)
+    end)
+end
+
 
 --==================== UI (hub menu, Obsidian) ====================
 local function buildUI()
@@ -4718,9 +6007,12 @@ local function buildUI()
         Money = Window:AddTab("Money", "coins"),
         Buy   = Window:AddTab("Buy", "shopping-cart"),
         Move  = Window:AddTab("Move", "map"),
+        Chest = Window:AddTab("Chests", "gem"),
+        Esp   = Window:AddTab("ESP", "eye"),
         Char  = Window:AddTab("Character", "user"),
         Info  = Window:AddTab("Info", "info"),
         Scan  = Window:AddTab("Scan", "search"),
+        Hotbar = Window:AddTab("Hotbar", "layout-grid"),
         Dev   = Window:AddTab("Dev", "terminal"),
     }
 
@@ -4765,8 +6057,12 @@ local function buildUI()
     local gear = Tabs.Fish:AddLeftGroupbox("Gear")
     addToggle(gear, "AutoEquip", "Auto Equip Rod")
     gear:AddLabel("Type the exact name and press Equip. List Rod and Bait prints your rods, the bait names and what is equipped now.", true)
-    addInput(gear, "RodName", "Rod name", "e.g. Training Rod",
-        function() return Extra.GearSel.rod end, function(v) Extra.GearSel.rod = string.sub(v, 1, 60) end)
+    do
+        local startIdx = table.find(Extra.allRods, Extra.GearSel.rod) or 1
+        Extra.GearSel.rod = Extra.allRods[startIdx]
+        gear:AddDropdown("Fisch_RodName", { Text = "Rod (every rod in the game)", Values = Extra.allRods, Default = startIdx, Searchable = true,
+            Callback = function(v) Extra.GearSel.rod = tostring(v or "") end })
+    end
     addButton(gear, "Equip Rod", function() Extra.equipRod(Extra.GearSel.rod) end)
     addInput(gear, "BaitName", "Bait name (None = no bait)", "e.g. Worm",
         function() return Extra.GearSel.bait end, function(v) Extra.GearSel.bait = string.sub(v, 1, 60) end)
@@ -4781,12 +6077,16 @@ local function buildUI()
 
     local auto = Tabs.Fish:AddRightGroupbox("Auto fishing")
     addToggle(auto, "AutoCast", "Auto Cast")
+    addToggle(auto, "InstantCast", "Instant Cast", "Auto Cast throws with the game's own cast call, without the charge. Needs Auto Cast on.")
     addToggle(auto, "AutoShake", "Auto Shake")
     addToggle(auto, "AutoReel", "Auto Reel")
     addToggle(auto, "InstantReel", "Instant Reel", "Calls the game's own EndMinigame on the live reel session after the delay below.")
     addSlider(auto, "FailPct", "Reel fail chance", 0, 100, 0, "%",
         function() return Cfg.Instant.failPct end, function(v) Cfg.Instant.failPct = v end,
         "Share of instant reels ended as a loss on purpose. 0 = never.")
+    addSlider(auto, "InstantCastPower", "Instant cast power", 1, 100, 0, "",
+        function() return Cfg.Cast.instantPower end, function(v) Cfg.Cast.instantPower = v end,
+        "93 and up counts as a perfect cast.")
     addSlider(auto, "PerfectPct", "Perfect cast chance", 0, 100, 0, "%",
         function() return Cfg.Cast.perfectPct end, function(v) Cfg.Cast.perfectPct = v end)
     addSlider(auto, "CastDelay", "Cast delay after catch", 0, 5, 1, " s",
@@ -4864,7 +6164,7 @@ local function buildUI()
 
     -- MOVE ------------------------------------------------------------------------------
     local isl = Tabs.Move:AddLeftGroupbox("Locations")
-    isl:AddLabel("Every island followed by its fishing zones (>), then the NPCs (@). Zones are remembered as you pass them; Refresh Zones adds new ones. If a landing is wrong, stand on a good spot and press Save My Spot Here: that location then lands exactly there.", true)
+    isl:AddLabel("Every island followed by its fishing zones (>), then the NPCs (@), then bestiary locations with no position yet (#). Zones are remembered as you pass them; Refresh Zones adds new ones. If a landing is wrong, stand on a good spot and press Save My Spot Here: that location then lands exactly there.", true)
     local locMap = {}
     local islandNote, zoneNote = nil, nil
     local function refreshNote()
@@ -4872,7 +6172,7 @@ local function buildUI()
         local e = locMap[dd and dd.Value or ""]
         if not (islandNote and e) then return end
         local has = (e.kind == "island" and IslandSaves[e.isl.name]) or (e.key and Extra.spots[e.key])
-        local text = (e.kind == "zone" and "Fishing zone. " or e.kind == "place" and "NPC. " or "") .. (has and "Saved spot: yes" or "Saved spot: none")
+        local text = (e.kind == "zone" and "Fishing zone. " or e.bestiary and "Bestiary location, no position known yet. " or e.kind == "place" and "NPC. " or "") .. (has and "Saved spot: yes" or "Saved spot: none")
         pcall(function() islandNote:SetText(text) end)
     end
     local function loadLocations()
@@ -4906,8 +6206,11 @@ local function buildUI()
             Extra.landAt(e.name, Vector3.new(sp[1], sp[2], sp[3]), true)
         elseif e.kind == "zone" then
             zoneTeleport(e.name)
+        elseif e.pos then
+            if e.src then log("teleport " .. e.name .. ": position from " .. e.src) end
+            Extra.landAt(e.name, e.pos, false, e.trust)
         else
-            Extra.landAt(e.name, e.pos, false)
+            log("teleport " .. e.name .. ": no position known yet. Go there once and press Save My Spot Here")
         end
     end)
     addButton(isl, "Save My Spot Here For This Location", function()
@@ -4924,6 +6227,8 @@ local function buildUI()
         end
         refreshNote()
     end, "Stand where you want to land, then press this: the teleport goes exactly there from now on.")
+    addButton(isl, "Discover Locations (loaded map)", function() Extra.discover() end,
+        "Looks for parts named like a location in the map that is loaded now and remembers their position. Mariana's Veil layers and bestiary places that show no position need this, or Save My Spot Here.")
     addButton(isl, "Forget Saved Spot", function()
         local e = locMap[Opt.Fisch_IslandSel.Value]
         if not e then return end
@@ -4946,6 +6251,70 @@ local function buildUI()
     zones:AddDivider()
     addButton(zones, "Save Spot", function() saveSpot() end)
     addButton(zones, "Go To Saved Spot", function() gotoSpot() end)
+
+    -- CHESTS ----------------------------------------------------------------------------
+    local tre = Tabs.Chest:AddLeftGroupbox("Auto Treasure Chests")
+    tre:AddLabel("Takes a Treasure Map from the backpack, reads the coordinate, teleports there, finds the chest and opens it, then goes back and equips the rod. The map must be fixed by Jack Marrow first (a map that shows ?? is skipped). Not verified in game: run Read Treasure Map and Probe Chests Near Me once and look at the Move log.", true)
+    addToggle(tre, "AutoTreasure", "Auto Treasure Chests", "Also in the Hotbar list.")
+    addToggle(tre, "ChestReturn", "Return to where you were", "Teleports back after a chest trip. Used by sunken chests too.")
+    addSlider(tre, "ChestFind", "Wait for the chest to load", 3, 40, 0, " s",
+        function() return Cfg.Chest.findSecs end, function(v) Cfg.Chest.findSecs = v end)
+    addSlider(tre, "ChestRadius", "Search radius around the coordinate", 20, 300, 0, " studs",
+        function() return Cfg.Chest.searchRadius end, function(v) Cfg.Chest.searchRadius = v end)
+    addButton(tre, "Read Treasure Map (no teleport)", function() Extra.readMapOnly() end)
+    addButton(tre, "Probe Treasure Map (file)", function() Extra.mapProbe() end,
+        "Equips the first map and writes its attributes, children and the new screen texts to treasure_map_probe.txt.")
+
+    local sun = Tabs.Chest:AddRightGroupbox("Auto Sunken Chests")
+    sun:AddLabel("Per the guides a sunken chest event is announced server-wide, names an island and floats 3 to 5 chests near it for about 10 minutes. The announcement text is watched on screen and in chat; chests are found by their prompt. Not verified in game.", true)
+    addToggle(sun, "AutoSunken", "Auto Sunken Chests", "Also in the Hotbar list.")
+    local sunNames = {}
+    for _, i in ipairs(Cfg.Islands) do
+        if not i.deep then sunNames[#sunNames + 1] = i.name end
+    end
+    Extra.sunkenPick = sunNames[1]
+    sun:AddDropdown("Fisch_SunkenIsland", {
+        Text = "Island from the announcement", Values = sunNames, Default = 1, Searchable = true,
+        Callback = function(v) Extra.sunkenPick = v end,
+    })
+    addButton(sun, "Search This Island Now", function() Extra.sunkenManual() end,
+        "Streams the map around the chosen island and reports the chests that load. Auto Sunken Chests opens them.")
+    addSlider(sun, "SunkenRing", "Search radius around the island", 150, 1500, 0, " studs",
+        function() return Cfg.Chest.ringMax end, function(v) Cfg.Chest.ringMax = v end)
+    addInput(sun, "ChestWords", "Chest name words", "chest",
+        function() return table.concat(Cfg.Chest.chestNames, ", ") end,
+        function(v) local w = Extra.words(v) if #w > 0 then Cfg.Chest.chestNames = w end end,
+        "Comma separated, lower case. Matched against the prompt texts and its 4 parent names.")
+    addInput(sun, "SunkenWords", "Sunken name words", "sunken",
+        function() return table.concat(Cfg.Chest.sunkenNames, ", ") end,
+        function(v) local w = Extra.words(v) if #w > 0 then Cfg.Chest.sunkenNames = w end end)
+    addButton(sun, "Probe Chests Near Me (file)", function() Extra.chestProbe() end,
+        "Stand next to a chest. Writes every ProximityPrompt within 150 studs to chest_probe.txt.")
+
+    -- ESP -------------------------------------------------------------------------------
+    local ee = Tabs.Esp:AddLeftGroupbox("ESP Events")
+    ee:AddLabel("Tags and highlights world events (megalodon and the like). Model names are my guess: press ESP Probe to see the real ones and edit the words.", true)
+    addToggle(ee, "EspEvents", "Event ESP", "Also in the Hotbar list.")
+    addToggle(ee, "EspHunts", "Hunt zones", "Adds fishing zones the game marks as hunts (IsHunt).")
+    addInput(ee, "EspWords", "Event name words", "megalodon, kraken",
+        function() return Cfg.Esp.eventWords end, function(v) Cfg.Esp.eventWords = v end,
+        "Comma separated, lower case fragments.")
+    addButton(ee, "ESP Probe (file)", function() Extra.espProbe() end)
+
+    local pe = Tabs.Esp:AddRightGroupbox("Player ESP")
+    addToggle(pe, "EspPlayers", "Player ESP", "Also in the Hotbar list.")
+    addToggle(pe, "EspHL", "Highlight")
+    addToggle(pe, "EspName", "Name")
+    addToggle(pe, "EspDist", "Distance")
+    addToggle(pe, "EspHealth", "Health")
+    addToggle(pe, "EspRod", "Equipped item")
+    addSlider(pe, "EspMaxDist", "Max distance", 100, 10000, 0, " studs",
+        function() return Cfg.Esp.maxDist end, function(v) Cfg.Esp.maxDist = v end)
+
+    -- Scan tools
+    local tpd = Tabs.Move:AddRightGroupbox("Teleport diagnosis")
+    tpd:AddLabel("If a teleport still goes wrong, stand where it failed and press this: it writes what is under you and the teleport settings to tp_diagnose.txt.", true)
+    addButton(tpd, "TP Diagnose (file)", function() Extra.tpDiagnose() end)
 
     -- CHARACTER -------------------------------------------------------------------------
     local move = Tabs.Char:AddLeftGroupbox("Movement")
@@ -5087,6 +6456,202 @@ local function buildUI()
             s.fireAt and (tostring(s.ok) .. " / " .. tostring(s.res)) or "-", Extra.instOk or 0, Extra.instTotal or 0)
     end
 
+    -- HOTBAR ----------------------------------------------------------------------------
+    -- A small panel on the screen, in the menu's colours, with the functions picked here: toggles switch, buttons run. Drag it by its title.
+    Extra.hotbarCatalog = {
+        { label = "Auto Cast", key = "AutoCast" }, { label = "Instant Cast", key = "InstantCast" }, { label = "Auto Shake", key = "AutoShake" },
+        { label = "Auto Reel", key = "AutoReel" }, { label = "Instant Reel", key = "InstantReel" }, { label = "Reel Snap", key = "ReelSnap" },
+        { label = "Auto Equip Rod", key = "AutoEquip" }, { label = "Auto Sell All", key = "AutoSell" },
+        { label = "Auto Favourite", key = "AutoFavourite" }, { label = "Auto Appraise", key = "AutoAppraise" },
+        { label = "Freeze Fish", key = "FreezeFish" }, { label = "No Fail", key = "NoFail" }, { label = "Fill Reel Bar", key = "FillBar" },
+        { label = "Progress Modifier", key = "ProgMod" }, { label = "Speed", key = "Speed" }, { label = "Fly", key = "Fly" },
+        { label = "NoClip", key = "NoClip" }, { label = "Infinite Jump", key = "InfJump" }, { label = "Walk On Water", key = "WalkWater" },
+        { label = "Anti AFK", key = "AntiAFK" }, { label = "Freeze Character", key = "FreezeChar" }, { label = "FPS Booster", key = "FPSBoost" },
+        { label = "Fullbright", key = "Fullbright" }, { label = "No Fog", key = "NoFog" }, { label = "Event Alerts", key = "EventAlerts" },
+        { label = "Caught Fish Notifications", key = "CatchNotify" }, { label = "Go by boat", key = "ZoneBoat" },
+        { label = "Auto Treasure Chests", key = "AutoTreasure" }, { label = "Auto Sunken Chests", key = "AutoSunken" },
+        { label = "Event ESP", key = "EspEvents" }, { label = "Player ESP", key = "EspPlayers" },
+        { label = "[button] Sell All", fn = function() doSell(true) end },
+        { label = "[button] Favourite Now", fn = function() favouriteSweep(true) end },
+        { label = "[button] Appraise", fn = function() doAppraise(true) end },
+        { label = "[button] Claim Daily Reward", fn = function() claimDaily() end },
+        { label = "[button] Equip Rod", fn = function() Extra.equipRod(Extra.GearSel.rod) end },
+        { label = "[button] Hop To Random Server", fn = function() hopRandomServer() end },
+        { label = "[button] Read Treasure Map", fn = function() Extra.readMapOnly() end },
+        { label = "[button] Search Sunken Chests", fn = function() Extra.sunkenManual() end },
+    }
+    local hotLabels = {}
+    for _, it in ipairs(Extra.hotbarCatalog) do hotLabels[#hotLabels + 1] = it.label end
+    Extra.hotbarPos = { 20, 220 }
+    do
+        local okr, raw = pcall(function() return isfile and isfile("fisch_hotbar.json") and readfile("fisch_hotbar.json") end)
+        if okr and type(raw) == "string" then
+            local okd, d = pcall(function() return HttpService:JSONDecode(raw) end)
+            if okd and type(d) == "table" and type(d[1]) == "number" and type(d[2]) == "number" then Extra.hotbarPos = d end
+        end
+    end
+    Extra.hotbarConns = {}
+    function Extra.hotbarDestroy()
+        if Extra.hotbar and Extra.hotbar.gui then pcall(function() Extra.hotbar.gui:Destroy() end) end
+        Extra.hotbar = nil
+        for _, c in ipairs(Extra.hotbarConns) do pcall(function() c:Disconnect() end) end
+        Extra.hotbarConns = {}
+    end
+    function Extra.hotbarRefresh()
+        local hb = Extra.hotbar
+        if not hb then return end
+        local S = Library.Scheme
+        for _, row in ipairs(hb.rows) do
+            if row.item.key then
+                row.ind.BackgroundColor3 = State[row.item.key] and S.AccentColor or S.MainColor
+            end
+        end
+    end
+    function Extra.hotbarBuild()
+        Extra.hotbarDestroy()
+        local show = Opt.Fisch_HotbarShow and Opt.Fisch_HotbarShow.Value
+        if show == false or not Library.ScreenGui then return end
+        local picked = {}
+        local v = Opt.Fisch_HotbarItems and Opt.Fisch_HotbarItems.Value or {}
+        for k, val in pairs(v) do
+            if val == true then picked[k] = true elseif type(k) == "number" and type(val) == "string" then picked[val] = true end
+        end
+        local items = {}
+        for _, it in ipairs(Extra.hotbarCatalog) do if picked[it.label] then items[#items + 1] = it end end
+        if #items == 0 then return end
+        local S = Library.Scheme
+        local W, ROW, TITLE = 184, 28, 26
+        local gui = Instance.new("Frame")
+        gui.Name = "FischHotbar"
+        gui.Size = UDim2.fromOffset(W, TITLE + #items * ROW + 6)
+        gui.Position = UDim2.fromOffset(Extra.hotbarPos[1], Extra.hotbarPos[2])
+        gui.BackgroundColor3 = S.BackgroundColor
+        gui.BorderSizePixel = 0
+        gui.ZIndex = 60
+        gui.Parent = Library.ScreenGui
+        Library:AddToRegistry(gui, { BackgroundColor3 = "BackgroundColor" })
+        local gs = Instance.new("UIStroke")
+        gs.Color = S.OutlineColor
+        gs.Parent = gui
+        Library:AddToRegistry(gs, { Color = "OutlineColor" })
+        local gc = Instance.new("UICorner")
+        gc.CornerRadius = UDim.new(0, 6)
+        gc.Parent = gui
+
+        local title = Instance.new("TextButton")
+        title.AutoButtonColor = false
+        title.Size = UDim2.new(1, 0, 0, TITLE)
+        title.BackgroundColor3 = S.MainColor
+        title.BorderSizePixel = 0
+        title.Text = "Hotbar"
+        title.TextColor3 = S.FontColor
+        title.FontFace = S.Font
+        title.TextSize = 14
+        title.ZIndex = 61
+        title.Parent = gui
+        Library:AddToRegistry(title, { BackgroundColor3 = "MainColor", TextColor3 = "FontColor" })
+        local tc = Instance.new("UICorner")
+        tc.CornerRadius = UDim.new(0, 6)
+        tc.Parent = title
+
+        local rows = {}
+        for i, it in ipairs(items) do
+            local b = Instance.new("TextButton")
+            b.AutoButtonColor = false
+            b.Size = UDim2.new(1, -12, 0, ROW - 4)
+            b.Position = UDim2.fromOffset(6, TITLE + 4 + (i - 1) * ROW)
+            b.BackgroundColor3 = S.MainColor
+            b.BorderSizePixel = 0
+            b.Text = (string.gsub(it.label, "^%[button%] ", ""))
+            b.TextXAlignment = Enum.TextXAlignment.Left
+            b.TextColor3 = S.FontColor
+            b.FontFace = S.Font
+            b.TextSize = 13
+            b.ZIndex = 61
+            b.Parent = gui
+            Library:AddToRegistry(b, { BackgroundColor3 = "MainColor", TextColor3 = "FontColor" })
+            local pad = Instance.new("UIPadding")
+            pad.PaddingLeft = UDim.new(0, 8)
+            pad.Parent = b
+            local bc = Instance.new("UICorner")
+            bc.CornerRadius = UDim.new(0, 4)
+            bc.Parent = b
+            local ind = nil
+            if it.key then
+                ind = Instance.new("Frame")
+                ind.Size = UDim2.fromOffset(14, 14)
+                ind.AnchorPoint = Vector2.new(1, 0.5)
+                ind.Position = UDim2.new(1, -6, 0.5, 0)
+                ind.BackgroundColor3 = S.MainColor
+                ind.BorderSizePixel = 0
+                ind.ZIndex = 62
+                ind.Parent = b
+                local is = Instance.new("UIStroke")
+                is.Color = S.OutlineColor
+                is.Parent = ind
+                Library:AddToRegistry(is, { Color = "OutlineColor" })
+                local ic = Instance.new("UICorner")
+                ic.CornerRadius = UDim.new(0, 3)
+                ic.Parent = ind
+            else
+                b.TextColor3 = S.AccentColor
+                Library:AddToRegistry(b, { TextColor3 = "AccentColor" })
+            end
+            b.MouseButton1Click:Connect(function()
+                if it.key then
+                    local nv = not State[it.key]
+                    local tg = Library.Toggles and Library.Toggles["Fisch_" .. it.key]
+                    if tg then tg:SetValue(nv) else State[it.key] = nv end
+                    Extra.hotbarRefresh()
+                else
+                    task.spawn(function()
+                        local ok, err = pcall(it.fn)
+                        if not ok then log("hotbar button \"" .. it.label .. "\" failed: " .. tostring(err)) end
+                    end)
+                end
+            end)
+            rows[#rows + 1] = { item = it, ind = ind }
+        end
+
+        local dragging, dragStart, startPos = false, nil, nil
+        title.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging, dragStart, startPos = true, input.Position, gui.Position
+                input.Changed:Connect(function()
+                    if input.UserInputState == Enum.UserInputState.End then
+                        dragging = false
+                        Extra.hotbarPos = { gui.Position.X.Offset, gui.Position.Y.Offset }
+                        if writefile then pcall(writefile, "fisch_hotbar.json", HttpService:JSONEncode(Extra.hotbarPos)) end
+                    end
+                end)
+            end
+        end)
+        Extra.hotbarConns[#Extra.hotbarConns + 1] = UIS.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local d = input.Position - dragStart
+                gui.Position = UDim2.fromOffset(startPos.X.Offset + d.X, startPos.Y.Offset + d.Y)
+            end
+        end)
+        Extra.hotbar = { gui = gui, rows = rows }
+        Extra.hotbarRefresh()
+    end
+
+    local hbox = Tabs.Hotbar:AddLeftGroupbox("Hotbar")
+    hbox:AddLabel("Pick the functions you want on the screen. Toggles switch on a tap, buttons run. Drag the panel by its title; its place is remembered.", true)
+    hbox:AddToggle("Fisch_HotbarShow", { Text = "Show hotbar", Default = true, Callback = function() Extra.hotbarBuild() end })
+    hbox:AddDropdown("Fisch_HotbarItems", { Text = "Functions on the hotbar", Values = hotLabels, Multi = true, Searchable = true,
+        Default = { "Auto Cast", "Auto Shake", "Auto Reel", "Instant Reel" }, Callback = function() Extra.hotbarBuild() end })
+    addButton(hbox, "Reset Hotbar Position", function()
+        Extra.hotbarPos = { 20, 220 }
+        Extra.hotbarBuild()
+    end)
+    task.spawn(function()
+        while Run.alive do
+            pcall(Extra.hotbarRefresh)
+            task.wait(0.2)
+        end
+    end)
+
     -- live status line + cleanup ---------------------------------------------------------
     task.spawn(function()
         while Run.alive do
@@ -5110,12 +6675,13 @@ local function buildUI()
         end
     end)
 
-    pcall(function() Library:OnUnload(function() Run.alive = false end) end)
+    pcall(function() Library:OnUnload(function() Run.alive = false Extra.hotbarDestroy() pcall(Extra.espClear) pcall(Extra.chestUnhook) pcall(Extra.announceUnhook) end) end)
 
     -- the hub's own Settings tab (menu keybind, theme, config manager); dropdown picks are not worth saving
     Abysall.SavePath = "Fisch/Game"
     SaveManager:SetIgnoreIndexes({ "Fisch_IslandSel", "Fisch_LogCat" })
     Abysall.Interface.ApplySettingsTab(Window)
+    pcall(Extra.hotbarBuild)
 
     pcall(function()
         Library:Notify({ Title = "Fisch", Description = "Fisch module loaded.", Time = 4 })
@@ -5537,6 +7103,8 @@ task.spawn(function()
         task.wait(15)
     end
 end)
+
+Extra.startChestEspLoops()
 
 local uiOk, uiRes = pcall(buildUI)
 if uiOk then
