@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261207011
+-- AMR_BUILD: 20261207013
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261207011
+shared.AMRFischBuild = 20261207013
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -693,7 +693,7 @@ local State = {
     EventAlerts = false, AntiAFK = true,
     Speed = false, Fly = false, ZoneBoat = false,
     FreezeChar = false, NoClip = false, FPSBoost = false, CatchNotify = false,
-    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
+    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, AutoTreasure = false, AutoWorldChests = false, SafeMode = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
     AutoFavourite = false,
     ReelSnap = false, FreezeFish = false, NoFail = false, FillBar = false, ProgMod = false,
 }
@@ -5080,10 +5080,17 @@ function Extra.bobberTick()
     if not State.InstantBobber then return end
     local rod = equippedRod()
     local b = rod and rod:FindFirstChild("bobber")
-    if not (b and b:IsA("BasePart")) or Extra.bobSeen == b then return end
-    Extra.bobSeen = b
+    if not (b and b:IsA("BasePart")) then return end
     local v, p = b.AssemblyLinearVelocity, b.Position
-    if v.Magnitude < 5 then trace("instant bobber: the bobber is already still, nothing to do") return end
+    local speed = v.Magnitude
+    -- the bobber part rests on the rod all the time (the log of the first version said "already still" at every look): a throw is when it
+    -- speeds up, and one throw is handled once
+    if Extra.bobHandled then
+        if speed < 1 and os.clock() - (Extra.bobHandledAt or 0) > 2 then Extra.bobHandled = false end
+        return
+    end
+    if speed < 8 then return end
+    Extra.bobHandled, Extra.bobHandledAt = true, os.clock()
     local g = Workspace.Gravity
     local yw, t = p.Y - 15, 0
     for _ = 1, 4 do
@@ -5100,11 +5107,230 @@ function Extra.bobberTick()
     local lx, lz = p.X + v.X * t, p.Z + v.Z * t
     b.AssemblyLinearVelocity = Vector3.zero
     b.CFrame = CFrame.new(lx, yw + 0.4, lz)
-    trace(string.format("instant bobber: moved from Vector3.new(%.0f, %.0f, %.0f) to the landing point Vector3.new(%.0f, %.0f, %.0f), flight %.2f s skipped", p.X, p.Y, p.Z, lx, yw + 0.4, lz, t))
+    trace(string.format("instant bobber: thrown at %.0f studs/s, moved from Vector3.new(%.0f, %.0f, %.0f) to the landing point Vector3.new(%.0f, %.0f, %.0f), %.2f s of flight skipped",
+        speed, p.X, p.Y, p.Z, lx, yw + 0.4, lz, t))
     task.delay(0.6, function()
         if b.Parent then
             trace(string.format("instant bobber: 0.6 s later the bobber is at Vector3.new(%.0f, %.0f, %.0f)", b.Position.X, b.Position.Y, b.Position.Z))
         end
+    end)
+end
+
+--==================== WEB SPOTS, TREASURE, SAFE MODE ====================
+-- Locations from public guides (beebom.com/all-fisch-locations, progameguides.com Mariana's Veil guide, destructoid, gameleap, droidgamers,
+-- fischipedia.org; read in Dec 2026).
+-- The Y values are rough, so the landing looks for ground within 150 studs of the given height and takes the highest. NOT verified in game.
+Extra.webSpots = {
+    { "Ancient Isle", 5833, 125, 401 },
+    { "Atlantis", -4300, -580, 1800 },
+    { "Boreal Pines", 21400, 135, 4123 },
+    { "Castaway Cliffs", 690, 135, -1693 },
+    { "Cursed Isle (fog nights only)", 1860, 135, 1210 },
+    { "Desolate Deep", -790, 125, -3100 },
+    { "Drylands", -6200, 180, -1500 },
+    { "Everturn Forest", 2365, 130, -2330 },
+    { "Forsaken Shores", -2425, 135, 1555 },
+    { "Grand Reef", -3530, 130, 550 },
+    { "Lost Jungle", -2680, 154, -2078 },
+    { "Mariana's Veil", -1500, 125, 530 },
+    { "Moosewood", 350, 135, 250 },
+    { "Mushgrove Swamp", 2425, 130, -670 },
+    { "Northern Expedition", 20000, 133, 5300 },
+    { "Roslit Bay", -1450, 135, 750 },
+    { "Scoria Reach", -4781, 138, -1378 },
+    { "Snowcap Island", 2600, 150, 2400 },
+    { "Statue of Sovereignty", 20, 160, -1040 },
+    { "Sunstone Island", -935, 130, -1105 },
+    { "Terrapin Island", -200, 130, 1925 },
+    { "The Deep", -194, 130, -4669 },
+    { "Tidefall", 3223, 130, 850 },
+    { "Trade Plaza", 535, 82, 775 },
+    { "Treasure Island", 8582, 175, -17304 },
+    { "Vertigo", -110, -515, 1040 },
+    { "Wrath of Olympus", -4265, -1117, 1825 },
+    { "Dr. Glimmerfin platform (Roslit)", -1320, 130, 300 },
+    { "Marianas: Volcanic Vents entrance", -2740, -2320, 860 },
+    { "Marianas: Challenger's Deep entrance", -2630, -3830, 750 },
+    { "Marianas: Calm Zone", -5370, -7390, 400 },
+    { "Marianas: Veil of the Forsaken", -4360, -11170, 3710 },
+    { "Marianas: Ice Fishing Cave", 740, -3350, -1530 },
+    { "Marianas: Volcanic Rod spot", -3170, -2030, 4020 },
+    { "Harvesters Spike", -1260, 135, 1550 },
+    { "The Arch", 1100, 130, -1250 },
+    { "Birch Cay", 1650, 130, -2350 },
+    { "Haddock Rock", -500, 125, -505 },
+    { "Earmark Island", 1200, 130, 530 },
+    { "Above The Clouds", 1450, 2600, -1725 },
+    { "Azure Lagoon", 1310, 80, 2113 },
+    { "Underground Music Venue", 2015, -645, 2460 },
+    { "Ancient Archives cave", 5870, 160, 415 },
+    { "Ancient Isle merchant", 6077, 195, 306 },
+    { "Phoenix Rod cave (Ancient Isle)", 5950, 270, 890 },
+    { "Stone Rod (Ancient Isle)", 5500, 145, -315 },
+    { "Snowburrow entrance", 2860, 41, 2556 },
+    { "Carrot Garden entrance", 2675, 130, -642 },
+    { "Jack Marrow and Sunken Rod (Mushgrove)", 2444, 130, -680 },
+    { "Forsaken Shores dock", -2485, 133, 1562 },
+    { "Moosewood dock", 360, 133, 264 },
+    { "Snowcap Island docks", 2612, 135, 2397 },
+    { "Shady Bazaar (event only)", 105, 125, 265 },
+    { "Keepers Altar (Kings Rod)", 1375, -805, -300 },
+    { "Moosewood Lantern Keeper", 655, 165, 260 },
+    { "Moosewood leaderboards", 385, 135, 280 },
+}
+
+-- Treasure maps: [client/legacyControllers/TreasureController, game_dump_named.txt] Inventory items named "Treasure Map" carry sub = {x, y, z,
+-- Repaired}. Once Repaired the game spawns a chest model at x, y, z in Workspace.world.chests, and the chest's prompt does
+-- ReplicatedStorage.events.open_treasure:FireServer(id), where id is the inventory key of the map. That is the call made here.
+-- How a map gets repaired is not known yet (nothing in the dumps), so unrepaired maps are only reported.
+function Extra.inventory()
+    local ok, inv = pcall(function()
+        return require(RS.client.legacyControllers.DataController).InventoryReplicator:TryIndex({ "Inventory" })
+    end)
+    if ok and type(inv) == "table" then return inv end
+    return nil
+end
+function Extra.waitTeleport(secs)
+    local t0 = os.clock()
+    task.wait(0.3)
+    while Teleporting and os.clock() - t0 < secs do task.wait(0.2) end
+end
+function Extra.treasureRun()
+    if Extra.treasureBusy then return end
+    Extra.treasureBusy = true
+    local ok, err = pcall(function()
+        local inv = Extra.inventory()
+        if not inv then
+            if not Extra.invWarned then Extra.invWarned = true log("treasure: the inventory data could not be read") end
+            return
+        end
+        local chestsFolder = nil
+        local world = Workspace:FindFirstChild("world")
+        if world then chestsFolder = world:FindFirstChild("chests") end
+        local ev = RS:FindFirstChild("events")
+        ev = ev and ev:FindFirstChild("open_treasure")
+        Extra.reported = Extra.reported or {}
+        if State.AutoTreasure then
+            for id, item in pairs(inv) do
+                if not Run.alive or not State.AutoTreasure then break end
+                if type(item) == "table" and item.name == "Treasure Map" and type(item.sub) == "table" then
+                    local sub = item.sub
+                    Extra.openedAt = Extra.openedAt or {}
+                    if sub.Repaired and type(sub.x) == "number" and os.clock() - (Extra.openedAt[id] or -1000) < 90 then
+                        -- opened a moment ago: the map should be gone from the inventory soon, do not fire again
+                    elseif sub.Repaired and type(sub.x) == "number" then
+                        Extra.openedAt[id] = os.clock()
+                        log(string.format("treasure: map %s is repaired, going to Vector3.new(%.0f, %.0f, %.0f)", tostring(id), sub.x, sub.y, sub.z))
+                        Extra.landAt("Treasure chest", Vector3.new(sub.x, sub.y, sub.z), false, 80)
+                        Extra.waitTeleport(40)
+                        local seen, t0 = false, os.clock()
+                        while os.clock() - t0 < 6 and not seen do
+                            if chestsFolder then
+                                for _, c in ipairs(chestsFolder:GetChildren()) do
+                                    if c:GetAttribute("id") == id then seen = true break end
+                                end
+                            end
+                            if not seen then task.wait(0.3) end
+                        end
+                        if ev then
+                            ev:FireServer(id)
+                            log("treasure: open_treasure fired for map " .. tostring(id) .. (seen and " (chest was in the world)" or " (chest not seen in the world)"))
+                        else
+                            log("treasure: ReplicatedStorage.events.open_treasure was not found")
+                        end
+                        task.wait(2)
+                    elseif not sub.Repaired and not Extra.reported[id] then
+                        Extra.reported[id] = true
+                        log("treasure: map " .. tostring(id) .. " is not repaired yet, skipped")
+                    end
+                end
+            end
+        end
+        -- other chests lying in the world (sunken chests are expected to appear here: NOT verified): go to each and trigger its prompt
+        if State.AutoWorldChests and chestsFolder and fireproximityprompt then
+            Extra.chestDone = Extra.chestDone or {}
+            for _, c in ipairs(chestsFolder:GetChildren()) do
+                if not Run.alive or not State.AutoWorldChests then break end
+                local mine = c:GetAttribute("id") ~= nil and inv[c:GetAttribute("id")] ~= nil
+                local prompt = c:FindFirstChildWhichIsA("ProximityPrompt", true)
+                if prompt and not mine and not Extra.chestDone[c] and c:GetAttribute("Opened") ~= true then
+                    Extra.chestDone[c] = true
+                    local pos = c:GetPivot().Position
+                    log(string.format("chests: going to %s at Vector3.new(%.0f, %.0f, %.0f)", c.Name, pos.X, pos.Y, pos.Z))
+                    Extra.landAt(c.Name, pos, false, 60)
+                    Extra.waitTeleport(40)
+                    pcall(fireproximityprompt, prompt)
+                    log("chests: prompt fired for " .. c.Name)
+                    task.wait(2)
+                end
+            end
+        end
+    end)
+    Extra.treasureBusy = false
+    if not ok then log("treasure run failed: " .. tostring(err)) end
+end
+
+-- Safe Mode: keeps the movement features off (they are the ones a server can measure: speed, flight, noclip, walking on water, extra jumps)
+Extra.safeKeys = { "Speed", "Fly", "NoClip", "WalkWater", "InfJump" }
+function Extra.safeTick()
+    if not State.SafeMode then return end
+    for _, k in ipairs(Extra.safeKeys) do
+        if State[k] then
+            local tg = Library.Toggles and Library.Toggles["Fisch_" .. k]
+            if tg then tg:SetValue(false) else State[k] = false end
+        end
+    end
+end
+
+-- Dump Workspace And Tags: what the world is made of right now. Writes game_dump_world.txt: every CollectionService tag with the number of tagged
+-- objects and up to 4 examples (full name and position), then the children of Workspace and of the main world folders with their class.
+-- Read only. It shows where things like roaming fish, chests or event objects live and what they are tagged as.
+function Extra.dumpWorld()
+    if Extra.dumpingWorld then return end
+    if not writefile then log("world dump: this executor has no writefile") return end
+    Extra.dumpingWorld = true
+    log("world dump: started")
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local out = {}
+            local function add(s) out[#out + 1] = s end
+            local CS = game:GetService("CollectionService")
+            local function posOf(i)
+                local v = nil
+                pcall(function()
+                    if i:IsA("BasePart") then v = i.Position
+                    elseif i:IsA("Model") then v = i:GetPivot().Position
+                    elseif i:IsA("Attachment") then v = i.WorldPosition end
+                end)
+                return v and string.format("Vector3.new(%.0f, %.0f, %.0f)", v.X, v.Y, v.Z) or "no position"
+            end
+            add("== tags (count, examples) ==")
+            local tags = CS:GetAllTags()
+            table.sort(tags)
+            for _, tag in ipairs(tags) do
+                local list = CS:GetTagged(tag)
+                add(string.format("%s: %d", tag, #list))
+                for i = 1, math.min(4, #list) do add("    " .. list[i]:GetFullName() .. "  " .. posOf(list[i])) end
+            end
+            add("")
+            add("== Workspace children ==")
+            for _, c in ipairs(Workspace:GetChildren()) do add(c.ClassName .. " " .. c.Name .. "  (" .. #c:GetChildren() .. " children)") end
+            local function listFolder(path)
+                local f = resolve(Workspace, path)
+                add("")
+                add("== Workspace." .. path .. (f and "" or " (not found)") .. " ==")
+                if f then
+                    local kids = f:GetChildren()
+                    for i = 1, math.min(#kids, 250) do add(kids[i].ClassName .. " " .. kids[i].Name .. "  " .. posOf(kids[i])) end
+                    if #kids > 250 then add("... " .. (#kids - 250) .. " more") end
+                end
+            end
+            for _, p in ipairs({ "world", "world.chests", "world.spawns", "active", "zones", "zones.fishing", "world.interactables" }) do listFolder(p) end
+            writefile("game_dump_world.txt", table.concat(out, "\n"))
+            log("world dump: " .. #tags .. " tags, written to AMR/Fisch/game_dump_world.txt")
+        end)
+        Extra.dumpingWorld = false
+        if not ok then log("world dump failed: " .. tostring(err)) end
     end)
 end
 
@@ -5164,7 +5390,7 @@ end
 
 -- Teleport to a point and stand on the surface found inside a height window around it (lowY..highY), or exactly on it (exact = true,
 -- used for saved spots). Same safeguards as the island and zone teleports: stream the map, wait for ground, hold the landing.
-function Extra.landAt(label, pos, exact)
+function Extra.landAt(label, pos, exact, half)
     local r = root()
     if not r or Teleporting then return end
     Teleporting = true
@@ -5174,9 +5400,10 @@ function Extra.landAt(label, pos, exact)
         local ok, err = pcall(function()
             r.AssemblyLinearVelocity = Vector3.zero
             pcall(function() LocalPlayer:RequestStreamAroundAsync(pos, 6) end)
-            r.CFrame = CFrame.new(pos.X, pos.Y + 60, pos.Z)
+            half = half or 30
+            r.CFrame = CFrame.new(pos.X, pos.Y + half + 60, pos.Z)
             r.Anchored = true
-            local hit = waitForGround(pos.X, pos.Y + 60, pos.Z, Cfg.Teleport.groundWaitSecs, pos.Y - 30, pos.Y + 30)
+            local hit = waitForGround(pos.X, pos.Y + half + 60, pos.Z, Cfg.Teleport.groundWaitSecs, pos.Y - half, pos.Y + half)
             if hit then
                 finalPos = exact and pos or (hit.Position + Vector3.new(0, 3, 0))
                 r.CFrame = CFrame.new(finalPos)
@@ -5340,6 +5567,11 @@ function Extra.locations()
             labels[#labels + 1] = l
             map[l] = { kind = "place", name = nm, key = l, pos = Vector3.new(c[1], c[2], c[3]) }
         end
+    end
+    for _, w in ipairs(Extra.webSpots) do
+        local l = "   $ " .. w[1]
+        labels[#labels + 1] = l
+        map[l] = { kind = "place", name = w[1], key = l, pos = Vector3.new(w[2], w[3], w[4]), half = 150, web = true }
     end
     -- Bestiary locations that no island or zone above stands for. They have no known position: go there once and press Save My Spot Here.
     local function norm(s)
@@ -5512,6 +5744,17 @@ local function buildUI()
         function() return Cfg.Fav.minWeight end, function(v) Cfg.Fav.minWeight = v end)
     addButton(fav, "Favourite Now", function() favouriteSweep(true) end)
 
+    local tre = Tabs.Money:AddRightGroupbox("Treasure")
+    tre:AddLabel("Auto Treasure goes to the chest of every REPAIRED Treasure Map in your inventory and opens it the way the chest does. Repairing a map is not automated yet.", true)
+    addToggle(tre, "AutoTreasure", "Auto Treasure Chests")
+    addToggle(tre, "AutoWorldChests", "Auto Open World Chests (experimental)", "Goes to chests lying in Workspace.world.chests (sunken chests are expected there, not verified) and triggers their prompt.")
+    addButton(tre, "Open Treasure Chests Now", function()
+        local keep = State.AutoTreasure
+        State.AutoTreasure = true
+        Extra.treasureRun()
+        State.AutoTreasure = keep
+    end)
+
     local appr = Tabs.Money:AddRightGroupbox("Appraise")
     appr:AddLabel("Hold the fish you want appraised in your hand (not the rod), then press Appraise. It costs in-game currency each press.", true)
     local appraiseLabel = appr:AddLabel("Appraise: hold a fish, then press Appraise.", true)
@@ -5545,7 +5788,7 @@ local function buildUI()
 
     -- MOVE ------------------------------------------------------------------------------
     local isl = Tabs.Move:AddLeftGroupbox("Locations")
-    isl:AddLabel("Every island followed by its fishing zones (>), then the island spawn spots (^), NPCs (@), interactables (*), event zones (!) and bestiary locations with no position yet (#). Zones are remembered as you pass them; Refresh Zones adds new ones. If a landing is wrong, stand on a good spot and press Save My Spot Here: that location then lands exactly there.", true)
+    isl:AddLabel("Every island followed by its fishing zones (>), then the island spawn spots (^), NPCs (@), interactables (*), event zones (!), places from public guides ($) and bestiary locations with no position yet (#). Zones are remembered as you pass them; Refresh Zones adds new ones. If a landing is wrong, stand on a good spot and press Save My Spot Here: that location then lands exactly there.", true)
     local locMap = {}
     local islandNote, zoneNote = nil, nil
     local function refreshNote()
@@ -5553,7 +5796,7 @@ local function buildUI()
         local e = locMap[dd and dd.Value or ""]
         if not (islandNote and e) then return end
         local has = (e.kind == "island" and IslandSaves[e.isl.name]) or (e.key and Extra.spots[e.key])
-        local text = (e.event and "Event zone, exists only while the event runs. " or e.kind == "zone" and "Fishing zone. " or e.spawn and "Island spawn spot. " or e.bestiary and "Bestiary location, no position known yet. " or e.kind == "place" and "NPC. " or "") .. (has and "Saved spot: yes" or "Saved spot: none")
+        local text = (e.event and "Event zone, exists only while the event runs. " or e.kind == "zone" and "Fishing zone. " or e.spawn and "Island spawn spot. " or e.web and "Position from public guides, rough height. " or e.bestiary and "Bestiary location, no position known yet. " or e.kind == "place" and "NPC. " or "") .. (has and "Saved spot: yes" or "Saved spot: none")
         pcall(function() islandNote:SetText(text) end)
     end
     local function loadLocations()
@@ -5591,7 +5834,7 @@ local function buildUI()
         elseif e.kind == "zone" then
             zoneTeleport(e.name)
         elseif e.pos then
-            Extra.landAt(e.name, e.pos, e.exact)
+            Extra.landAt(e.name, e.pos, e.exact, e.half)
         else
             log("teleport " .. e.name .. ": no position known yet. Go there once and press Save My Spot Here")
         end
@@ -5652,6 +5895,7 @@ local function buildUI()
     addToggle(misc, "NoClip", "NoClip")
     addToggle(misc, "FPSBoost", "FPS Booster")
     addToggle(misc, "InfJump", "Infinite Jump")
+    addToggle(misc, "SafeMode", "Safe Mode", "Keeps Speed, Fly, NoClip, Walk On Water and Infinite Jump off. Teleports stay available.")
     addToggle(misc, "WalkWater", "Walk On Water", "An invisible platform at the water surface under your feet.")
 
     local vis = Tabs.Char:AddRightGroupbox("Visuals")
@@ -5672,17 +5916,19 @@ local function buildUI()
         histLabel:SetVisible(histShown)
     end)
     hist:AddDivider()
-    hist:AddLabel("Credits: Fisch features by Adapt. The idea of reading island, NPC and event-zone data from the game, and the event zone names: Speed Hub X.", true)
+    hist:AddLabel("Credits: Fisch features by Adapt. The idea of reading island, NPC and event-zone data from the game, and the event zone names: Speed Hub X. Location coordinates: public guides (Beebom and others).", true)
 
     -- SCAN ------------------------------------------------------------------------------
     local probes = Tabs.Scan:AddLeftGroupbox("Remote and code probes")
     probes:AddLabel("Read-only probes: they decompile scripts or read the live session and write text files to AMR/Fisch/ in the executor workspace.", true)
     addButton(probes, "Dump Game (quests, rods, casting)", function() Extra.dumpGame() end,
         "Writes game_dump_tree.txt, game_dump_hits.txt and game_dump_modules.txt to AMR/Fisch/. Read only. Takes a minute or two.")
-    addInput(probes, "DumpWords", "Script name contains (comma separated)", "e.g. Treasure, Chest, Sunken",
-        function() return Extra.dumpWords or "Treasure,Chest,Sunken,Megalodon" end, function(v) Extra.dumpWords = string.sub(v, 1, 200) end)
-    addButton(probes, "Dump Scripts By Name", function() Extra.dumpNamed(Extra.dumpWords or "Treasure,Chest,Sunken,Megalodon") end,
+    addInput(probes, "DumpWords", "Script name contains (comma separated)", "e.g. Harpoon, Roaming, Treasure",
+        function() return Extra.dumpWords or "Harpoon,Roaming,Spear" end, function(v) Extra.dumpWords = string.sub(v, 1, 200) end)
+    addButton(probes, "Dump Scripts By Name", function() Extra.dumpNamed(Extra.dumpWords or "Harpoon,Roaming,Spear") end,
         "Writes game_dump_named.txt with the full code of every script whose name contains one of the words.")
+    addButton(probes, "Dump Workspace And Tags", function() Extra.dumpWorld() end,
+        "Writes game_dump_world.txt: every tag with examples and the main world folders. Shows where roaming fish and chests live.")
     addButton(probes, "Dump Cast Code (fast)", function() Extra.dumpCast() end,
         "Writes game_dump_cast.txt: the full code of the fishing and reel modules, to read how the cast is called.")
     addButton(probes, "Remote Map", function() runRemoteMap() end, "Decompiles the game's scripts and lists every remote with its callers.")
@@ -5799,11 +6045,18 @@ local function buildUI()
         end
     end)
     task.spawn(function()
+        while Run.alive do
+            if (State.AutoTreasure or State.AutoWorldChests) and not Teleporting then pcall(Extra.treasureRun) end
+            task.wait(3)
+        end
+    end)
+    task.spawn(function()
         local n = 0
         while Run.alive do
             n += 1
             if n % 40 == 0 then pcall(Extra.readWorld) end
             pcall(Extra.espTick)
+            pcall(Extra.safeTick)
             pcall(Extra.trackSafe)
             if n % 12 == 0 then pcall(Extra.scanTags) end
             task.wait(0.25)
@@ -5824,7 +6077,7 @@ local function buildUI()
         { label = "Anti AFK", key = "AntiAFK" }, { label = "Freeze Character", key = "FreezeChar" }, { label = "FPS Booster", key = "FPSBoost" },
         { label = "Fullbright", key = "Fullbright" }, { label = "No Fog", key = "NoFog" }, { label = "Event Alerts", key = "EventAlerts" },
         { label = "Caught Fish Notifications", key = "CatchNotify" }, { label = "Go by boat", key = "ZoneBoat" },
-        { label = "Player ESP", key = "PlayerEsp" }, { label = "Event ESP", key = "EventEsp" },
+        { label = "Auto Treasure Chests", key = "AutoTreasure" }, { label = "Safe Mode", key = "SafeMode" }, { label = "Player ESP", key = "PlayerEsp" }, { label = "Event ESP", key = "EventEsp" },
         { label = "[button] Unstuck", fn = function() Extra.unstuck() end },
         { label = "[button] Sell All", fn = function() doSell(true) end },
         { label = "[button] Favourite Now", fn = function() favouriteSweep(true) end },
