@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261207013
+-- AMR_BUILD: 20261218002
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261207013
+shared.AMRFischBuild = 20261218002
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -693,7 +693,7 @@ local State = {
     EventAlerts = false, AntiAFK = true,
     Speed = false, Fly = false, ZoneBoat = false,
     FreezeChar = false, NoClip = false, FPSBoost = false, CatchNotify = false,
-    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, AutoTreasure = false, AutoWorldChests = false, SafeMode = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
+    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, AutoTreasure = false, AutoWorldChests = false, AutoHarpoonFinish = false, AutoHarpoonFire = false, AutoHarpoonApproach = false, SafeMode = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
     AutoFavourite = false,
     ReelSnap = false, FreezeFish = false, NoFail = false, FillBar = false, ProgMod = false,
 }
@@ -5204,9 +5204,8 @@ function Extra.treasureRun()
             if not Extra.invWarned then Extra.invWarned = true log("treasure: the inventory data could not be read") end
             return
         end
-        local chestsFolder = nil
-        local world = Workspace:FindFirstChild("world")
-        if world then chestsFolder = world:FindFirstChild("chests") end
+        local chestsFolder = Workspace:FindFirstChild("world") and Workspace.world:FindFirstChild("chests") or nil
+        Extra.summarizeMaps(inv)
         local ev = RS:FindFirstChild("events")
         ev = ev and ev:FindFirstChild("open_treasure")
         Extra.reported = Extra.reported or {}
@@ -5225,10 +5224,8 @@ function Extra.treasureRun()
                         Extra.waitTeleport(40)
                         local seen, t0 = false, os.clock()
                         while os.clock() - t0 < 6 and not seen do
-                            if chestsFolder then
-                                for _, c in ipairs(chestsFolder:GetChildren()) do
-                                    if c:GetAttribute("id") == id then seen = true break end
-                                end
+                            for _, c in ipairs(Extra.chestList()) do
+                                if c:GetAttribute("id") == id then seen = true break end
                             end
                             if not seen then task.wait(0.3) end
                         end
@@ -5247,9 +5244,17 @@ function Extra.treasureRun()
             end
         end
         -- other chests lying in the world (sunken chests are expected to appear here: NOT verified): go to each and trigger its prompt
-        if State.AutoWorldChests and chestsFolder and fireproximityprompt then
+        if State.AutoWorldChests and not fireproximityprompt then
+            if not Extra.noPromptWarned then Extra.noPromptWarned = true log("chests: this executor has no fireproximityprompt, world chests cannot be opened") end
+        end
+        if State.AutoWorldChests and fireproximityprompt then
             Extra.chestDone = Extra.chestDone or {}
-            for _, c in ipairs(chestsFolder:GetChildren()) do
+            local chests = Extra.chestList()
+            if #chests ~= Extra.lastChestCount then
+                Extra.lastChestCount = #chests
+                log("chests: " .. #chests .. " chest(s) in Workspace.world.chests / ActiveChestsFolder")
+            end
+            for _, c in ipairs(chests) do
                 if not Run.alive or not State.AutoWorldChests then break end
                 local mine = c:GetAttribute("id") ~= nil and inv[c:GetAttribute("id")] ~= nil
                 local prompt = c:FindFirstChildWhichIsA("ProximityPrompt", true)
@@ -5270,6 +5275,132 @@ function Extra.treasureRun()
     if not ok then log("treasure run failed: " .. tostring(err)) end
 end
 
+-- Chest folders: the game keeps spawned chests in Workspace.world.chests, and the dump also shows Workspace.world.ActiveChestsFolder.
+-- Which one holds sunken chests is NOT confirmed, so both are read (models, or parts, that carry a ProximityPrompt).
+function Extra.chestList()
+    local out, seen = {}, {}
+    local world = Workspace:FindFirstChild("world")
+    if not world then return out end
+    for _, name in ipairs({ "chests", "ActiveChestsFolder" }) do
+        local f = world:FindFirstChild(name)
+        if f then
+            for _, c in ipairs(f:GetChildren()) do
+                if not seen[c] and (c:IsA("Model") or c:IsA("BasePart")) then seen[c] = true out[#out + 1] = c end
+            end
+        end
+    end
+    return out
+end
+
+-- one line in the log whenever the number of Treasure Maps or repaired ones changes (before, nothing was said when no map was found)
+function Extra.summarizeMaps(inv)
+    local total, repaired = 0, 0
+    for _, item in pairs(inv) do
+        if type(item) == "table" and type(item.name) == "string" and string.find(string.lower(item.name), "treasure map", 1, true) then
+            total += 1
+            if type(item.sub) == "table" and item.sub.Repaired then repaired += 1 end
+        end
+    end
+    local key = total .. "/" .. repaired
+    if key ~= Extra.mapKey then
+        Extra.mapKey = key
+        log(string.format("treasure: %d treasure map(s) in the inventory, %d repaired", total, repaired))
+    end
+end
+
+-- Dump Chests: what the chest code can build on. Writes chests_probe.txt: the chest folders with every child, prompt and attribute,
+-- the chest spawn points, every inventory entry that looks like a map, key or chest (all fields), and every remote or tagged object
+-- with treasure/chest in its name. Run it with a map in the inventory (repaired or not) and, if you can, next to a sunken chest.
+function Extra.dumpChests()
+    if Extra.dumpingChests then return end
+    if not writefile then log("chest dump: this executor has no writefile") return end
+    Extra.dumpingChests = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local out = {}
+            local function add(s) out[#out + 1] = s end
+            local function fmt(v, depth)
+                depth = depth or 0
+                if type(v) == "table" then
+                    if depth > 2 then return "{...}" end
+                    local parts, n = {}, 0
+                    for k, x in pairs(v) do
+                        n += 1
+                        if n > 25 then parts[#parts + 1] = "..." break end
+                        parts[#parts + 1] = tostring(k) .. "=" .. fmt(x, depth + 1)
+                    end
+                    return "{" .. table.concat(parts, ", ") .. "}"
+                end
+                return tostring(v)
+            end
+            local function describe(i, indent)
+                local pos = ""
+                pcall(function()
+                    if i:IsA("BasePart") then pos = tostring(i.Position) elseif i:IsA("Model") then pos = tostring(i:GetPivot().Position) end
+                end)
+                add(indent .. i.ClassName .. " " .. i.Name .. "  " .. pos)
+                for k, v in pairs(i:GetAttributes()) do add(indent .. "    attr " .. tostring(k) .. " = " .. tostring(v)) end
+                if i:IsA("ProximityPrompt") then add(indent .. "    prompt action=" .. i.ActionText .. " object=" .. i.ObjectText .. " enabled=" .. tostring(i.Enabled)) end
+            end
+            local world = Workspace:FindFirstChild("world")
+            for _, name in ipairs({ "chests", "ActiveChestsFolder", "chestspawns", "interactables" }) do
+                local f = world and world:FindFirstChild(name)
+                add("== Workspace.world." .. name .. (f and "" or " (not found)") .. " ==")
+                if f then
+                    local n = 0
+                    for _, c in ipairs(f:GetDescendants()) do
+                        n += 1
+                        if n > 400 then add("... cut at 400") break end
+                        if name ~= "interactables" or string.find(string.lower(c.Name), "chest", 1, true) or c:IsA("ProximityPrompt") then describe(c, "  ") end
+                    end
+                end
+                add("")
+            end
+            add("== inventory entries that look like maps, keys or chests ==")
+            local inv = Extra.inventory()
+            if inv then
+                for id, item in pairs(inv) do
+                    local name = type(item) == "table" and tostring(item.name or "") or ""
+                    local l = string.lower(name)
+                    if string.find(l, "map", 1, true) or string.find(l, "chest", 1, true) or string.find(l, "treasure", 1, true) or string.find(l, "key", 1, true) or string.find(l, "sunken", 1, true) then
+                        add(tostring(id) .. " = " .. fmt(item))
+                    end
+                end
+            else
+                add("(inventory could not be read)")
+            end
+            add("")
+            add("== remotes with treasure or chest in the name ==")
+            for _, d in ipairs(RS:GetDescendants()) do
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
+                    local l = string.lower(d.Name)
+                    if string.find(l, "treasure", 1, true) or string.find(l, "chest", 1, true) or string.find(l, "sunken", 1, true) then add(d.ClassName .. " " .. d:GetFullName()) end
+                end
+            end
+            add("")
+            add("== scripts with treasure or chest in the name ==")
+            for _, rootInst in ipairs({ RS, LocalPlayer:FindFirstChild("PlayerScripts") }) do
+                for _, d in ipairs(rootInst:GetDescendants()) do
+                    if d:IsA("LocalScript") or d:IsA("ModuleScript") then
+                        local l = string.lower(d:GetFullName())
+                        if string.find(l, "treasure", 1, true) or string.find(l, "chest", 1, true) then
+                            add("==== " .. d:GetFullName() .. " ====")
+                            if decompile then
+                                local dok, src = pcall(decompile, d)
+                                add(dok and type(src) == "string" and string.sub(src, 1, 120000) or "-- decompile failed")
+                            end
+                        end
+                    end
+                end
+            end
+            writefile("chests_probe.txt", table.concat(out, "\n"))
+            log("chest dump: written to AMR/Fisch/chests_probe.txt")
+        end)
+        Extra.dumpingChests = false
+        if not ok then log("chest dump failed: " .. tostring(err)) end
+    end)
+end
+
 -- Safe Mode: keeps the movement features off (they are the ones a server can measure: speed, flight, noclip, walking on water, extra jumps)
 Extra.safeKeys = { "Speed", "Fly", "NoClip", "WalkWater", "InfJump" }
 function Extra.safeTick()
@@ -5280,6 +5411,287 @@ function Extra.safeTick()
             if tg then tg:SetValue(false) else State[k] = false end
         end
     end
+end
+
+--==================== HARPOON ====================
+-- Sources: HarpoonMinigameController, HarpoonTargets, HarpoonFxController, RoamingFishController (game_dump_named.txt), tags and folders
+-- from game_dump_world.txt. What the code shows:
+--   * Roaming fish are parts tagged "RoamingFishHitbox" under Workspace.active.roamingFish.<Rarity>, with attributes UID and FishName.
+--   * The server starts the minigame by invoking HarpoonMinigame/Start on the client; the client module sets Character attribute
+--     HarpoonMinigameActive (0 while it runs, nil when it ends) and, when it ends, sends HarpoonMinigame/Finish {e = progress, p = perfect}.
+--     The result is computed on the client (EndMinigame(true) sends e = 100).
+--   * How the SHOT itself is requested is NOT in the dumps (the harpoon gun's own tool script is not under ReplicatedStorage).
+--     Fire below is therefore an experiment: aim the camera at the fish, tool:Activate(), then a click on the fish as a fallback.
+--     Dev > Harpoon: use "Dump Harpoon Tool" to write the tool's tree and code to harpoon_tool.txt, then the real call can replace it.
+-- NOT verified in game: the server may reject a finish that comes too early or a perfect score; finishDelay is the knob.
+Extra.harpoonCfg = { finishDelay = 2.5, range = 250, fish = "", cooldown = 2.5 }
+
+function Extra.harpoonMod()
+    if Extra.hMod then return Extra.hMod end
+    local ok, m = pcall(function() return require(RS.client.legacyControllers.HarpoonMinigameController) end)
+    if ok and type(m) == "table" then Extra.hMod = m return m end
+    return nil
+end
+
+-- finishes the running minigame once it is ready and finishDelay seconds have passed
+function Extra.harpoonFinishTick()
+    if not State.AutoHarpoonFinish then return end
+    local m = Extra.harpoonMod()
+    if not m then
+        if not Extra.hModWarned then Extra.hModWarned = true log("harpoon: HarpoonMinigameController could not be required") end
+        return
+    end
+    local mg = m.ActiveMinigame
+    if type(mg) ~= "table" or not mg.active or not mg.ready or mg.AMRDone then return end
+    if mg.AMRReadyAt == nil then
+        mg.AMRReadyAt = os.clock()
+        log(string.format("harpoon: minigame ready (%s), finishing in %.1f s", tostring(mg.fish and mg.fish.Name), Extra.harpoonCfg.finishDelay))
+    end
+    if os.clock() - mg.AMRReadyAt < Extra.harpoonCfg.finishDelay then return end
+    mg.AMRDone = true
+    task.spawn(function()
+        local ok, err = pcall(mg.EndMinigame, mg, true)
+        log("harpoon: EndMinigame(true) " .. (ok and "sent, Finish fired with e = 100" or ("failed: " .. tostring(err))))
+    end)
+end
+
+function Extra.harpoonWords()
+    local list = {}
+    -- the live text of the input box wins: the callback only runs after Enter / focus loss, and typing then shooting must still filter
+    local txt = Extra.harpoonCfg.fish
+    local ok, live = pcall(function() return Library.Options.Fisch_HarpoonFish.Value end)
+    if ok and type(live) == "string" then txt = live end
+    for w in string.gmatch(string.lower(tostring(txt or "")), "[^,]+") do
+        w = string.gsub(w, "^%s+", "")
+        w = string.gsub(w, "%s+$", "")
+        if w ~= "" then list[#list + 1] = w end
+    end
+    return list
+end
+
+-- roaming fish sorted by distance; the filter is a comma separated list of names. A name that is typed in full beats a word inside
+-- another name ("Shark" alone matches every shark, "Barbed Shark" only that one). Empty = every fish.
+function Extra.harpoonTargets()
+    local r = root()
+    local out = {}
+    if not r then return out end
+    local words = Extra.harpoonWords()
+    for _, part in ipairs(game:GetService("CollectionService"):GetTagged("RoamingFishHitbox")) do
+        if part:IsA("BasePart") and part:IsDescendantOf(Workspace) and part:GetAttribute("UID") ~= nil then
+            local name = tostring(part:GetAttribute("FishName") or "?")
+            local lname = string.lower(name)
+            local rank = #words == 0 and 2 or 0
+            for _, w in ipairs(words) do
+                if lname == w then rank = 2 break end
+                if string.find(lname, w, 1, true) then rank = math.max(rank, 1) end
+            end
+            if rank > 0 then out[#out + 1] = { part = part, name = name, dist = (part.Position - r.Position).Magnitude, rank = rank } end
+        end
+    end
+    table.sort(out, function(x, y)
+        if x.rank ~= y.rank then return x.rank > y.rank end
+        return x.dist < y.dist
+    end)
+    return out
+end
+
+-- the equipped harpoon gun or spear (the game's own check: a Tool in the character whose name is in the harpoonGuns library; spears likewise)
+function Extra.harpoonTool()
+    local ch = LocalPlayer.Character
+    if not ch then return nil end
+    local function lib(path)
+        local ok, m = pcall(function() return require(resolve(RS, path)) end)
+        return ok and type(m) == "table" and m or {}
+    end
+    local guns, spears = lib("shared.modules.library.harpoonGuns"), lib("shared.modules.library.spears")
+    for _, c in ipairs(ch:GetChildren()) do
+        if c:IsA("Tool") and (guns[c.Name] or spears[c.Name]) then return c end
+    end
+    return nil
+end
+
+function Extra.harpoonMinigameLive()
+    local ch = LocalPlayer.Character
+    return ch ~= nil and ch:GetAttribute("HarpoonMinigameActive") ~= nil
+end
+
+function Extra.harpoonAim(part, frames)
+    local cam = Workspace.CurrentCamera
+    if not cam then return end
+    for _ = 1, frames do
+        if not part.Parent then return end
+        cam.CFrame = CFrame.lookAt(cam.CFrame.Position, part.Position)
+        RunService.RenderStepped:Wait()
+    end
+end
+
+function Extra.harpoonWait(secs)
+    local t0 = os.clock()
+    while os.clock() - t0 < secs do
+        if Extra.harpoonMinigameLive() then return true end
+        task.wait(0.1)
+    end
+    return false
+end
+
+function Extra.harpoonFireRemote()
+    if Extra.hFireRemote and Extra.hFireRemote.Parent then return Extra.hFireRemote end
+    local net = RS:FindFirstChild("packages")
+    net = net and net:FindFirstChild("Net")
+    local r = net and net:FindFirstChild("RF/HarpoonGun/Fire")
+    if r and r:IsA("RemoteFunction") then Extra.hFireRemote = r return r end
+    return nil
+end
+
+-- The shot, copied from the tool's own LocalScript (harpoon_tool.txt, function fire):
+--   RF/HarpoonGun/Fire:InvokeServer(muzzle.WorldPosition, direction, workspace:GetServerTimeNow(), distance, hitSomething, uid or nil)
+-- The tool script reads the camera ray; here the direction goes from the muzzle straight at the chosen fish, so nothing else can be hit.
+function Extra.harpoonFireOnce()
+    local tool = Extra.harpoonTool()
+    if not tool then
+        if not Extra.hToolWarned then Extra.hToolWarned = true log("harpoon: hold a harpoon gun (it must be in your hands)") end
+        return false
+    end
+    Extra.hToolWarned = nil
+    local function lib(path)
+        local ok, m = pcall(function() return require(resolve(RS, path)) end)
+        return ok and type(m) == "table" and m or {}
+    end
+    local guns = lib("shared.modules.library.harpoonGuns")
+    local gun = guns[tool.Name]
+    if not gun then
+        if not Extra.hSpearWarned then Extra.hSpearWarned = true log("harpoon: " .. tool.Name .. " is a spear, Auto Fire only handles harpoon guns (spears use another minigame)") end
+        return false
+    end
+    local ch = LocalPlayer.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    if not ch or not hum or hum.Health <= 0 then return false end
+    if ch:GetAttribute("HarpoonMinigame") or Extra.harpoonMinigameLive() or ch:GetAttribute("HarpoonHooked") then return false end
+    local reload = ch:GetAttribute("HarpoonReloadUntil")
+    if type(reload) == "number" and Workspace:GetServerTimeNow() < reload then return false end
+    local handle = tool:FindFirstChild("handle")
+    local muzzle = handle and handle:FindFirstChild("muzzle")
+    if not (muzzle and muzzle:IsA("Attachment")) then log("harpoon: the gun has no handle.muzzle attachment") return false end
+    local remote = Extra.harpoonFireRemote()
+    if not remote then log("harpoon: RF/HarpoonGun/Fire was not found under ReplicatedStorage.packages.Net") return false end
+
+    -- range of the gun (enchants can raise it, so this is the safe lower bound), capped by the slider
+    local range = 100
+    local okP, proj = pcall(function() return require(resolve(RS, "shared.modules.HarpoonProjectile")) end)
+    if okP and type(proj) == "table" and type(proj.readStat) == "function" then
+        local okR, v = pcall(proj.readStat, gun.Range, 100)
+        if okR and type(v) == "number" then range = v end
+    end
+    range = math.min(range, Extra.harpoonCfg.range)
+
+    local list = Extra.harpoonTargets()
+    local t = list[1]
+    local filter = table.concat(Extra.harpoonWords(), ", ")
+    if not t then
+        if not Extra.hNoFish then Extra.hNoFish = true log(string.format("harpoon: no roaming fish match the filter \"%s\" (the fish is not loaded around you)", filter)) end
+        return false
+    end
+    Extra.hNoFish = nil
+    local origin = muzzle.WorldPosition
+    local pos = t.part.Position
+    local offset = pos - origin
+    if offset.Magnitude > range then
+        if State.AutoHarpoonApproach and root() and not Teleporting then
+            log(string.format("harpoon: %s is %.0f studs away (range %.0f), moving next to it", t.name, offset.Magnitude, range))
+            root().CFrame = CFrame.new(pos + Vector3.new(0, 10, 0))
+            task.wait(1)
+            origin = muzzle.WorldPosition
+            offset = pos - origin
+        else
+            if Extra.hFar ~= t.part then
+                Extra.hFar = t.part
+                log(string.format("harpoon: nearest \"%s\" is %.0f studs away, range is %.0f", t.name, offset.Magnitude, range))
+            end
+            return false
+        end
+    end
+    Extra.hFar = nil
+    if offset.Magnitude < 1 then return false end
+    local uid = t.part:GetAttribute("UID")
+    local uidArg = typeof(uid) == "string" and uid or nil
+    local dist = math.min(offset.Magnitude + 0.5, range)
+    log(string.format("harpoon: firing at %s (%.0f studs, uid %s [%s], filter \"%s\") with %s", t.name, offset.Magnitude, tostring(uid), typeof(uid), filter, tool.Name))
+    local ok, res = pcall(function()
+        return remote:InvokeServer(origin, offset.Unit, Workspace:GetServerTimeNow(), dist, true, uidArg)
+    end)
+    if not ok then log("harpoon: Fire failed: " .. tostring(res)) return false end
+    if not res then log("harpoon: the server answered false (rejected the shot or still reloading)") return false end
+    if Extra.harpoonWait(5) then log("harpoon: hooked " .. t.name .. ", minigame started") return true end
+    log("harpoon: shot accepted, no minigame yet (missed or the fish moved)")
+    return true
+end
+
+function Extra.harpoonFireTick()
+    if not State.AutoHarpoonFire or Extra.harpoonBusy then return end
+    if os.clock() - (Extra.hLastFire or -1000) < Extra.harpoonCfg.cooldown then return end
+    Extra.harpoonBusy = true
+    Extra.hLastFire = os.clock()
+    local ok, err = pcall(Extra.harpoonFireOnce)
+    Extra.harpoonBusy = false
+    if not ok then log("harpoon: fire failed: " .. tostring(err)) end
+end
+
+function Extra.harpoonList()
+    local list = Extra.harpoonTargets()
+    log("harpoon: " .. #list .. " roaming fish match" .. (#list > 0 and ":" or ""))
+    for i = 1, math.min(#list, 15) do
+        local p = list[i].part.Position
+        log(string.format("  %s  %.0f studs  Vector3.new(%.0f, %.0f, %.0f)", list[i].name, list[i].dist, p.X, p.Y, p.Z))
+    end
+end
+
+-- Dump Harpoon Tool: the held tool's tree, attributes and code, plus every remote whose name mentions harpoon, spear or roaming.
+-- Writes harpoon_tool.txt. Read only. This is what shows how the shot is really requested.
+function Extra.dumpHarpoonTool()
+    if Extra.dumpingTool then return end
+    if not writefile then log("harpoon dump: this executor has no writefile") return end
+    local tool = Extra.harpoonTool()
+    if not tool then log("harpoon dump: hold a harpoon gun or spear first") return end
+    Extra.dumpingTool = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local out = {}
+            local function add(s) out[#out + 1] = s end
+            add("== tool " .. tool:GetFullName() .. " (" .. tool.ClassName .. ") ==")
+            for k, v in pairs(tool:GetAttributes()) do add("attr " .. tostring(k) .. " = " .. tostring(v)) end
+            for i, d in ipairs(tool:GetDescendants()) do
+                add(d.ClassName .. " " .. d:GetFullName())
+                for k, v in pairs(d:GetAttributes()) do add("    attr " .. tostring(k) .. " = " .. tostring(v)) end
+                if i % 500 == 0 then task.wait() end
+            end
+            add("")
+            add("== remotes mentioning harpoon, spear or roaming ==")
+            for _, d in ipairs(RS:GetDescendants()) do
+                if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("UnreliableRemoteEvent") then
+                    local l = string.lower(d.Name)
+                    if string.find(l, "harpoon", 1, true) or string.find(l, "spear", 1, true) or string.find(l, "roaming", 1, true) then
+                        add(d.ClassName .. " " .. d:GetFullName())
+                    end
+                end
+            end
+            add("")
+            if decompile then
+                for _, d in ipairs(tool:GetDescendants()) do
+                    if d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Script") then
+                        local dok, src = pcall(decompile, d)
+                        add("==== " .. d:GetFullName() .. " ====")
+                        add(dok and type(src) == "string" and string.sub(src, 1, 200000) or ("-- decompile failed: " .. tostring(src)))
+                    end
+                end
+            else
+                add("-- this executor has no decompile, only the tree is written")
+            end
+            writefile("harpoon_tool.txt", table.concat(out, "\n"))
+            log("harpoon dump: written to AMR/Fisch/harpoon_tool.txt")
+        end)
+        Extra.dumpingTool = false
+        if not ok then log("harpoon dump failed: " .. tostring(err)) end
+    end)
 end
 
 -- Dump Workspace And Tags: what the world is made of right now. Writes game_dump_world.txt: every CollectionService tag with the number of tagged
@@ -5755,6 +6167,20 @@ local function buildUI()
         State.AutoTreasure = keep
     end)
 
+    local har = Tabs.Fish:AddRightGroupbox("Harpoon")
+    har:AddLabel("Auto Finish ends the harpoon minigame by itself (the game lets the client report the result). Auto Fire aims at the nearest roaming fish and tries to shoot; Auto Fire calls the gun's own Fire remote with the direction straight at the chosen fish. Hold a harpoon gun (spears are not supported).", true)
+    addToggle(har, "AutoHarpoonFinish", "Auto Finish Harpoon Minigame")
+    addToggle(har, "AutoHarpoonFire", "Auto Fire At Roaming Fish")
+    addToggle(har, "AutoHarpoonApproach", "Move next to far fish (experimental)", "Teleports 10 studs above a fish that is out of range. Off by default.")
+    addInput(har, "HarpoonFish", "Fish name words (comma separated, empty = all)", "e.g. Halibut, Shark",
+        function() return Extra.harpoonCfg.fish end, function(v) Extra.harpoonCfg.fish = string.sub(v, 1, 200) end)
+    addSlider(har, "HarpoonDelay", "Finish delay", 0, 15, 1, " s",
+        function() return Extra.harpoonCfg.finishDelay end, function(v) Extra.harpoonCfg.finishDelay = v end,
+        "Seconds between the minigame being ready and the finish. Raise it if the server rejects early finishes.")
+    addSlider(har, "HarpoonRange", "Fire range", 30, 600, 0, " studs",
+        function() return Extra.harpoonCfg.range end, function(v) Extra.harpoonCfg.range = v end)
+    addButton(har, "List Roaming Fish", function() Extra.harpoonList() end, "Writes the nearest matching roaming fish to the log (Dev tab).")
+
     local appr = Tabs.Money:AddRightGroupbox("Appraise")
     appr:AddLabel("Hold the fish you want appraised in your hand (not the rod), then press Appraise. It costs in-game currency each press.", true)
     local appraiseLabel = appr:AddLabel("Appraise: hold a fish, then press Appraise.", true)
@@ -5929,6 +6355,10 @@ local function buildUI()
         "Writes game_dump_named.txt with the full code of every script whose name contains one of the words.")
     addButton(probes, "Dump Workspace And Tags", function() Extra.dumpWorld() end,
         "Writes game_dump_world.txt: every tag with examples and the main world folders. Shows where roaming fish and chests live.")
+    addButton(probes, "Dump Harpoon Tool", function() Extra.dumpHarpoonTool() end,
+        "Hold a harpoon gun or spear first. Writes harpoon_tool.txt: the tool's tree, attributes, code and the harpoon remotes. Shows how the shot is requested.")
+    addButton(probes, "Dump Chests And Maps", function() Extra.dumpChests() end,
+        "Writes chests_probe.txt: chest folders, chest spawns, your map/key/chest inventory entries and the chest code. Run it with a Treasure Map in the inventory.")
     addButton(probes, "Dump Cast Code (fast)", function() Extra.dumpCast() end,
         "Writes game_dump_cast.txt: the full code of the fishing and reel modules, to read how the cast is called.")
     addButton(probes, "Remote Map", function() runRemoteMap() end, "Decompiles the game's scripts and lists every remote with its callers.")
@@ -6051,6 +6481,18 @@ local function buildUI()
         end
     end)
     task.spawn(function()
+        while Run.alive do
+            pcall(Extra.harpoonFinishTick)
+            task.wait(0.2)
+        end
+    end)
+    task.spawn(function()
+        while Run.alive do
+            if State.AutoHarpoonFire and not Teleporting then pcall(Extra.harpoonFireTick) end
+            task.wait(1)
+        end
+    end)
+    task.spawn(function()
         local n = 0
         while Run.alive do
             n += 1
@@ -6077,7 +6519,7 @@ local function buildUI()
         { label = "Anti AFK", key = "AntiAFK" }, { label = "Freeze Character", key = "FreezeChar" }, { label = "FPS Booster", key = "FPSBoost" },
         { label = "Fullbright", key = "Fullbright" }, { label = "No Fog", key = "NoFog" }, { label = "Event Alerts", key = "EventAlerts" },
         { label = "Caught Fish Notifications", key = "CatchNotify" }, { label = "Go by boat", key = "ZoneBoat" },
-        { label = "Auto Treasure Chests", key = "AutoTreasure" }, { label = "Safe Mode", key = "SafeMode" }, { label = "Player ESP", key = "PlayerEsp" }, { label = "Event ESP", key = "EventEsp" },
+        { label = "Auto Treasure Chests", key = "AutoTreasure" }, { label = "Auto Harpoon Finish", key = "AutoHarpoonFinish" }, { label = "Auto Harpoon Fire", key = "AutoHarpoonFire" }, { label = "Safe Mode", key = "SafeMode" }, { label = "Player ESP", key = "PlayerEsp" }, { label = "Event ESP", key = "EventEsp" },
         { label = "[button] Unstuck", fn = function() Extra.unstuck() end },
         { label = "[button] Sell All", fn = function() doSell(true) end },
         { label = "[button] Favourite Now", fn = function() favouriteSweep(true) end },
