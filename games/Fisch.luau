@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261218002
+-- AMR_BUILD: 20261218003
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261218002
+shared.AMRFischBuild = 20261218003
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -395,7 +395,7 @@ local Cfg = {
     --   settleSecs      = pause after the first ground hit, then re-cast so a half-streamed surface doesn't win
     --   waterSearchMax  = outer radius of the ring search for dry ground when the marker hit is water
     --   waterSearchStep = ring spacing for that search
-    Teleport = { groundWaitSecs = 25, markerLift = 60, rayLength = 6000, settleSecs = 0.6, waterSearchMax = 400, waterSearchStep = 40 },
+    Teleport = { groundWaitSecs = 25, markerLift = 60, rayLength = 6000, settleSecs = 0.25, waterSearchMax = 400, waterSearchStep = 40 },
 
     -- Island order of precedence: saved spot (fisch_islands.json) > live part under Workspace.world (paths) > marker.
     -- paths: [folder paths under Workspace.world | Roslit verified live 2026-12-02 (teleported to -1510.4, 129.8, 615.4)]
@@ -442,7 +442,7 @@ local Cfg = {
     -- autoSecs: how often the script adds the zone parts loaded around you to the remembered list on its own (my pick).
     -- Esp: maxDist = studs, events = comma separated words; a fishing zone whose name contains one of them is shown as an event
     Esp = { maxDist = 3000, events = "Hunt,Pool,Megalodon,Whale Shark,Hammerhead,Serpent,Scylla,Octophant,Leviathan,Dragon,Bloop,Storm,Isonade,Kraken,Blue Moon,Surge,Frenzy,Song of Light" },
-    Zones = { path = "zones.fishing", file = "fisch_zones.json", autoSecs = 5, rayLift = 60, waterSearchMax = 300, waterSearchStep = 30, scanRing = 300, scanTimeout = 6, scanSettleSecs = 1, tourDwellSecs = 4 },
+    Zones = { path = "zones.fishing", file = "fisch_zones.json", autoSecs = 5, rayLift = 60, waterSearchMax = 300, waterSearchStep = 30, scanRing = 300, scanTimeout = 6, scanSettleSecs = 0.4, tourDwellSecs = 1.5 },
     IslandFile = "fisch_islands.json",
 
     BagLimit        = 40,      -- [assumption, not read from game] items at or above this trigger a sell
@@ -693,7 +693,7 @@ local State = {
     EventAlerts = false, AntiAFK = true,
     Speed = false, Fly = false, ZoneBoat = false,
     FreezeChar = false, NoClip = false, FPSBoost = false, CatchNotify = false,
-    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, AutoTreasure = false, AutoWorldChests = false, AutoHarpoonFinish = false, AutoHarpoonFire = false, AutoHarpoonApproach = false, SafeMode = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
+    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, AutoTreasure = false, AutoWorldChests = false, AutoHarpoonFinish = false, AutoHarpoonFire = false, AutoHarpoonApproach = false, AutoHarpoonHover = false, SafeMode = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
     AutoFavourite = false,
     ReelSnap = false, FreezeFish = false, NoFail = false, FillBar = false, ProgMod = false,
 }
@@ -2128,37 +2128,78 @@ function Extra.applyWorld()
 end
 
 local fpsSaved = nil
+-- FPS Booster: everything it changes is written down first and put back when the toggle goes off.
+--   lighting: shadows, post effects, atmosphere haze; terrain: decoration, water waves/reflection; render quality level 1;
+--   world parts: material -> SmoothPlastic, reflectance 0, decals/textures hidden; particles, trails, beams, smoke, fire, sparkles off.
+-- Streamed-in parts are picked up by a sweep every 8 s. Your own character is left alone.
+local fpsPartClasses = { Part = true, MeshPart = true, UnionOperation = true, WedgePart = true, CornerWedgePart = true, TrussPart = true }
+local fpsOffClasses = { ParticleEmitter = true, Trail = true, Beam = true, Smoke = true, Fire = true, Sparkles = true }
+local function fpsSet(inst, prop, value)
+    local ok, old = pcall(function() return inst[prop] end)
+    if not ok or old == value then return end
+    if pcall(function() inst[prop] = value end) then
+        fpsSaved.records[#fpsSaved.records + 1] = { inst, prop, old }
+    end
+end
+local function fpsSweep()
+    if fpsSaved.sweeping then return end
+    fpsSaved.sweeping = true
+    task.spawn(function()
+        local char = LocalPlayer.Character
+        local n = 0
+        for _, d in ipairs(Workspace:GetDescendants()) do
+            if not (State.FPSBoost and fpsSaved) then return end
+            if not fpsSaved.seen[d] and not (char and d:IsDescendantOf(char)) then
+                fpsSaved.seen[d] = true
+                local cls = d.ClassName
+                if fpsPartClasses[cls] then
+                    fpsSet(d, "Material", Enum.Material.SmoothPlastic)
+                    fpsSet(d, "Reflectance", 0)
+                    fpsSet(d, "CastShadow", false)
+                elseif fpsOffClasses[cls] then
+                    fpsSet(d, "Enabled", false)
+                elseif cls == "Decal" or cls == "Texture" then
+                    fpsSet(d, "Transparency", 1)
+                end
+            end
+            n += 1
+            if n % 1500 == 0 then task.wait() end
+        end
+        if fpsSaved then fpsSaved.sweeping = false fpsSaved.lastSweep = os.clock() end
+    end)
+end
 local function applyFps()
     if State.FPSBoost and not fpsSaved then
-        fpsSaved = { shadows = Lighting.GlobalShadows, effects = {}, quality = nil, decoration = nil }
-        Lighting.GlobalShadows = false
+        fpsSaved = { records = {}, seen = setmetatable({}, { __mode = "k" }), lastSweep = os.clock(), sweeping = false }
+        fpsSet(Lighting, "GlobalShadows", false)
         for _, e in ipairs(Lighting:GetChildren()) do
-            if e:IsA("PostEffect") then
-                fpsSaved.effects[#fpsSaved.effects + 1] = { inst = e, enabled = e.Enabled }
-                e.Enabled = false
-            end
+            if e:IsA("PostEffect") then fpsSet(e, "Enabled", false) end
+            if e:IsA("Atmosphere") then fpsSet(e, "Density", 0) fpsSet(e, "Haze", 0) end
         end
-        pcall(function()
-            fpsSaved.decoration = Workspace.Terrain.Decoration
-            Workspace.Terrain.Decoration = false
-        end)
+        local terrain = Workspace:FindFirstChildOfClass("Terrain")
+        if terrain then
+            fpsSet(terrain, "Decoration", false)
+            fpsSet(terrain, "WaterWaveSize", 0)
+            fpsSet(terrain, "WaterWaveSpeed", 0)
+            fpsSet(terrain, "WaterReflectance", 0)
+        end
         pcall(function()
             local rendering = settings().Rendering
             fpsSaved.quality = rendering.QualityLevel
             rendering.QualityLevel = Enum.QualityLevel.Level01
         end)
+        fpsSweep()
+    elseif State.FPSBoost and fpsSaved then
+        if not fpsSaved.sweeping and os.clock() - fpsSaved.lastSweep > 8 then fpsSweep() end
     elseif not State.FPSBoost and fpsSaved then
-        Lighting.GlobalShadows = fpsSaved.shadows
-        for _, rec in ipairs(fpsSaved.effects) do
-            if rec.inst.Parent then rec.inst.Enabled = rec.enabled end
-        end
-        if fpsSaved.decoration ~= nil then
-            pcall(function() Workspace.Terrain.Decoration = fpsSaved.decoration end)
-        end
-        if fpsSaved.quality ~= nil then
-            pcall(function() settings().Rendering.QualityLevel = fpsSaved.quality end)
-        end
+        local saved = fpsSaved
         fpsSaved = nil
+        for _, rec in ipairs(saved.records) do
+            if rec[1].Parent or rec[1] == Lighting then pcall(function() rec[1][rec[2]] = rec[3] end) end
+        end
+        if saved.quality ~= nil then
+            pcall(function() settings().Rendering.QualityLevel = saved.quality end)
+        end
     end
 end
 
@@ -2240,11 +2281,11 @@ local function waitForGround(x, topY, z, timeoutSecs, lowY, highY)
         if hit then return hit end
         -- ask the engine to load the map around the destination again every couple of seconds: a far island does not stream in
         -- by itself quickly enough, which is when the teleport used to give up and send you back
-        if os.clock() - lastStream > 2 then
+        if os.clock() - lastStream > 1 then
             lastStream = os.clock()
             pcall(function() LocalPlayer:RequestStreamAroundAsync(Vector3.new(x, topY - 40, z), 2) end)
         end
-        task.wait(0.15)
+        task.wait(0.05)
     end
     return nil
 end
@@ -2370,7 +2411,7 @@ local function islandTeleport(isl)
             r.AssemblyLinearVelocity = Vector3.zero
         end)
         if r.Parent then r.Anchored = false end
-        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
+        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 0.8) end
         Teleporting = false
         if not ok then log("teleport failed: " .. tostring(err)) end
     end)
@@ -2855,7 +2896,7 @@ local function zoneTeleport(zoneName)
             r.AssemblyLinearVelocity = Vector3.zero
         end)
         if r.Parent then r.Anchored = false end
-        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
+        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 0.8) end
         Teleporting = false
         if not ok then log("zone teleport failed: " .. tostring(err)) end
     end)
@@ -5192,8 +5233,8 @@ function Extra.inventory()
 end
 function Extra.waitTeleport(secs)
     local t0 = os.clock()
-    task.wait(0.3)
-    while Teleporting and os.clock() - t0 < secs do task.wait(0.2) end
+    task.wait(0.1)
+    while Teleporting and os.clock() - t0 < secs do task.wait(0.05) end
 end
 function Extra.treasureRun()
     if Extra.treasureBusy then return end
@@ -5238,7 +5279,7 @@ function Extra.treasureRun()
                         task.wait(2)
                     elseif not sub.Repaired and not Extra.reported[id] then
                         Extra.reported[id] = true
-                        log("treasure: map " .. tostring(id) .. " is not repaired yet, skipped")
+                        log("treasure: map " .. tostring(id) .. " is not repaired (Repaired=false), skipped. How a map gets repaired is not in the dumps yet: run Dump Scripts By Name with: map, marrow, jack, repair")
                     end
                 end
             end
@@ -5258,7 +5299,11 @@ function Extra.treasureRun()
                 if not Run.alive or not State.AutoWorldChests then break end
                 local mine = c:GetAttribute("id") ~= nil and inv[c:GetAttribute("id")] ~= nil
                 local prompt = c:FindFirstChildWhichIsA("ProximityPrompt", true)
-                if prompt and not mine and not Extra.chestDone[c] and c:GetAttribute("Opened") ~= true then
+                if prompt and not prompt.Enabled and not Extra.chestDone[c] and not Extra.disabledLogged then
+                    Extra.disabledLogged = true
+                    log("chests: found chest prompts that are disabled (" .. c:GetFullName() .. "), they are skipped until the game enables them")
+                end
+                if prompt and prompt.Enabled and not mine and not Extra.chestDone[c] and c:GetAttribute("Opened") ~= true then
                     Extra.chestDone[c] = true
                     local pos = c:GetPivot().Position
                     log(string.format("chests: going to %s at Vector3.new(%.0f, %.0f, %.0f)", c.Name, pos.X, pos.Y, pos.Z))
@@ -5281,11 +5326,19 @@ function Extra.chestList()
     local out, seen = {}, {}
     local world = Workspace:FindFirstChild("world")
     if not world then return out end
-    for _, name in ipairs({ "chests", "ActiveChestsFolder" }) do
-        local f = world:FindFirstChild(name)
-        if f then
-            for _, c in ipairs(f:GetChildren()) do
-                if not seen[c] and (c:IsA("Model") or c:IsA("BasePart")) then seen[c] = true out[#out + 1] = c end
+    local f = world:FindFirstChild("chests")
+    if f then
+        for _, c in ipairs(f:GetChildren()) do
+            if not seen[c] and (c:IsA("Model") or c:IsA("BasePart")) then seen[c] = true out[#out + 1] = c end
+        end
+    end
+    -- ActiveChestsFolder (chests_probe.txt): Pad > Chests > "Normal" models, each with a ProximityPrompt "Open" that was disabled when probed
+    local af = world:FindFirstChild("ActiveChestsFolder")
+    if af then
+        for _, d in ipairs(af:GetDescendants()) do
+            if d:IsA("ProximityPrompt") then
+                local m = d:FindFirstAncestorOfClass("Model")
+                if m and not seen[m] then seen[m] = true out[#out + 1] = m end
             end
         end
     end
@@ -5424,7 +5477,7 @@ end
 --     Fire below is therefore an experiment: aim the camera at the fish, tool:Activate(), then a click on the fish as a fallback.
 --     Dev > Harpoon: use "Dump Harpoon Tool" to write the tool's tree and code to harpoon_tool.txt, then the real call can replace it.
 -- NOT verified in game: the server may reject a finish that comes too early or a perfect score; finishDelay is the knob.
-Extra.harpoonCfg = { finishDelay = 2.5, range = 250, fish = "", cooldown = 2.5 }
+Extra.harpoonCfg = { finishDelay = 2.5, range = 5000, fish = "", cooldown = 2.5, hoverHeight = 10 }
 
 function Extra.harpoonMod()
     if Extra.hMod then return Extra.hMod end
@@ -5586,6 +5639,9 @@ function Extra.harpoonFireOnce()
 
     local list = Extra.harpoonTargets()
     local t = list[1]
+    if State.AutoHarpoonHover and Extra.hoverTarget then
+        for _, e in ipairs(list) do if e.part == Extra.hoverTarget then t = e break end end
+    end
     local filter = table.concat(Extra.harpoonWords(), ", ")
     if not t then
         if not Extra.hNoFish then Extra.hNoFish = true log(string.format("harpoon: no roaming fish match the filter \"%s\" (the fish is not loaded around you)", filter)) end
@@ -5636,10 +5692,50 @@ function Extra.harpoonFireTick()
     if not ok then log("harpoon: fire failed: " .. tostring(err)) end
 end
 
+-- Hover v2: stay hoverHeight studs above one roaming fish, every frame, until it is gone or the filter stops matching it.
+-- The fish stays the same one while it exists (no jumping between fish); Auto Fire shoots that one first.
+-- Streaming limits this: only fish that are loaded around you exist as parts, nothing here can list the ones that are not.
+Extra.hoverTarget = nil
+function Extra.harpoonHoverTick()
+    if not State.AutoHarpoonHover or Teleporting then
+        if Extra.hoverTarget then Extra.hoverTarget = nil end
+        return
+    end
+    local r = root()
+    if not r then return end
+    local now = os.clock()
+    local t = Extra.hoverTarget
+    if t and (not t.Parent or not t:IsDescendantOf(Workspace)) then t = nil end
+    if t == nil or now - (Extra.hoverChecked or 0) > 1 then
+        Extra.hoverChecked = now
+        local list = Extra.harpoonTargets()
+        local still = false
+        if t then
+            for _, e in ipairs(list) do if e.part == t then still = true break end end
+        end
+        if not still then
+            local nxt = list[1] and list[1].part or nil
+            if nxt ~= t then
+                t = nxt
+                if t then
+                    log(string.format("harpoon hover: following %s (%.0f studs away)", tostring(t:GetAttribute("FishName")), (t.Position - r.Position).Magnitude))
+                else
+                    log("harpoon hover: no roaming fish match the filter")
+                end
+            end
+        end
+        Extra.hoverTarget = t
+    end
+    if not t then return end
+    local rot = r.CFrame - r.CFrame.Position
+    r.AssemblyLinearVelocity = Vector3.zero
+    r.CFrame = CFrame.new(t.Position + Vector3.new(0, Extra.harpoonCfg.hoverHeight, 0)) * rot
+end
+
 function Extra.harpoonList()
     local list = Extra.harpoonTargets()
     log("harpoon: " .. #list .. " roaming fish match" .. (#list > 0 and ":" or ""))
-    for i = 1, math.min(#list, 15) do
+    for i = 1, math.min(#list, 40) do
         local p = list[i].part.Position
         log(string.format("  %s  %.0f studs  Vector3.new(%.0f, %.0f, %.0f)", list[i].name, list[i].dist, p.X, p.Y, p.Z))
     end
@@ -5828,7 +5924,7 @@ function Extra.landAt(label, pos, exact, half)
             r.AssemblyLinearVelocity = Vector3.zero
         end)
         if r.Parent then r.Anchored = false end
-        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 1.5) end
+        if ok and finalPos then pcall(Extra.holdAt, r, finalPos, 0.8) end
         Teleporting = false
         if not ok then log("teleport failed: " .. tostring(err)) end
     end)
@@ -6171,13 +6267,16 @@ local function buildUI()
     har:AddLabel("Auto Finish ends the harpoon minigame by itself (the game lets the client report the result). Auto Fire aims at the nearest roaming fish and tries to shoot; Auto Fire calls the gun's own Fire remote with the direction straight at the chosen fish. Hold a harpoon gun (spears are not supported).", true)
     addToggle(har, "AutoHarpoonFinish", "Auto Finish Harpoon Minigame")
     addToggle(har, "AutoHarpoonFire", "Auto Fire At Roaming Fish")
-    addToggle(har, "AutoHarpoonApproach", "Move next to far fish (experimental)", "Teleports 10 studs above a fish that is out of range. Off by default.")
+    addToggle(har, "AutoHarpoonApproach", "Move next to far fish (one jump)", "Teleports 10 studs above a fish that is out of range, once per shot. Off by default.")
+    addToggle(har, "AutoHarpoonHover", "Hover Above Fish (v2)", "Keeps you above the nearest matching roaming fish all the time and follows it. Turn on with Auto Fire.")
     addInput(har, "HarpoonFish", "Fish name words (comma separated, empty = all)", "e.g. Halibut, Shark",
         function() return Extra.harpoonCfg.fish end, function(v) Extra.harpoonCfg.fish = string.sub(v, 1, 200) end)
     addSlider(har, "HarpoonDelay", "Finish delay", 0, 15, 1, " s",
         function() return Extra.harpoonCfg.finishDelay end, function(v) Extra.harpoonCfg.finishDelay = v end,
         "Seconds between the minigame being ready and the finish. Raise it if the server rejects early finishes.")
-    addSlider(har, "HarpoonRange", "Fire range", 30, 600, 0, " studs",
+    addSlider(har, "HarpoonHeight", "Hover height", 3, 40, 0, " studs",
+        function() return Extra.harpoonCfg.hoverHeight end, function(v) Extra.harpoonCfg.hoverHeight = v end)
+    addSlider(har, "HarpoonRange", "Scan range", 30, 5000, 0, " studs",
         function() return Extra.harpoonCfg.range end, function(v) Extra.harpoonCfg.range = v end)
     addButton(har, "List Roaming Fish", function() Extra.harpoonList() end, "Writes the nearest matching roaming fish to the log (Dev tab).")
 
@@ -6488,6 +6587,12 @@ local function buildUI()
     end)
     task.spawn(function()
         while Run.alive do
+            RunService.Heartbeat:Wait()
+            pcall(Extra.harpoonHoverTick)
+        end
+    end)
+    task.spawn(function()
+        while Run.alive do
             if State.AutoHarpoonFire and not Teleporting then pcall(Extra.harpoonFireTick) end
             task.wait(1)
         end
@@ -6519,7 +6624,7 @@ local function buildUI()
         { label = "Anti AFK", key = "AntiAFK" }, { label = "Freeze Character", key = "FreezeChar" }, { label = "FPS Booster", key = "FPSBoost" },
         { label = "Fullbright", key = "Fullbright" }, { label = "No Fog", key = "NoFog" }, { label = "Event Alerts", key = "EventAlerts" },
         { label = "Caught Fish Notifications", key = "CatchNotify" }, { label = "Go by boat", key = "ZoneBoat" },
-        { label = "Auto Treasure Chests", key = "AutoTreasure" }, { label = "Auto Harpoon Finish", key = "AutoHarpoonFinish" }, { label = "Auto Harpoon Fire", key = "AutoHarpoonFire" }, { label = "Safe Mode", key = "SafeMode" }, { label = "Player ESP", key = "PlayerEsp" }, { label = "Event ESP", key = "EventEsp" },
+        { label = "Auto Treasure Chests", key = "AutoTreasure" }, { label = "Auto Harpoon Finish", key = "AutoHarpoonFinish" }, { label = "Auto Harpoon Fire", key = "AutoHarpoonFire" }, { label = "Hover Above Fish", key = "AutoHarpoonHover" }, { label = "Safe Mode", key = "SafeMode" }, { label = "Player ESP", key = "PlayerEsp" }, { label = "Event ESP", key = "EventEsp" },
         { label = "[button] Unstuck", fn = function() Extra.unstuck() end },
         { label = "[button] Sell All", fn = function() doSell(true) end },
         { label = "[button] Favourite Now", fn = function() favouriteSweep(true) end },
@@ -6572,6 +6677,13 @@ local function buildUI()
         local gui = Instance.new("Frame")
         gui.Name = "FischHotbar"
         gui.Size = UDim2.fromOffset(W, TITLE + #items * ROW + 6)
+        do
+            -- a position saved off screen (dragged past the edge, or a smaller window) is pulled back inside
+            local cam = Workspace.CurrentCamera
+            local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+            Extra.hotbarPos[1] = math.clamp(Extra.hotbarPos[1], 0, math.max(0, vp.X - 80))
+            Extra.hotbarPos[2] = math.clamp(Extra.hotbarPos[2], 0, math.max(0, vp.Y - 80))
+        end
         gui.Position = UDim2.fromOffset(Extra.hotbarPos[1], Extra.hotbarPos[2])
         gui.BackgroundColor3 = S.BackgroundColor
         gui.BorderSizePixel = 0
