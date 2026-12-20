@@ -1,9 +1,9 @@
--- AMR_BUILD: 20261218003
+-- AMR_BUILD: 20261219001
 -- Abyssal Massive Recode: Fisch module (GameId 5750914919). Started by the AMR loader, which checks game.GameId first.
 
 if shared.AMRFisch then return end
 shared.AMRFisch = true
-shared.AMRFischBuild = 20261218003
+shared.AMRFischBuild = 20261219001
 
 local Boot = { Root = "https://cdn.jsdelivr.net/gh/minescartop1/amr-components@main/",
     Hosts = { "cdn.jsdelivr.net", "gcore.jsdelivr.net", "testingcf.jsdelivr.net", "fastly.jsdelivr.net" } }
@@ -693,7 +693,7 @@ local State = {
     EventAlerts = false, AntiAFK = true,
     Speed = false, Fly = false, ZoneBoat = false,
     FreezeChar = false, NoClip = false, FPSBoost = false, CatchNotify = false,
-    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, AutoTreasure = false, AutoWorldChests = false, AutoHarpoonFinish = false, AutoHarpoonFire = false, AutoHarpoonApproach = false, AutoHarpoonHover = false, SafeMode = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
+    InfJump = false, WalkWater = false, Fullbright = false, NoFog = false, InstantCast = false, InstantBobber = false, AutoTreasure = false, AutoWorldChests = false, AutoHarpoonFinish = false, AutoHarpoonFire = false, AutoHarpoonApproach = false, AutoHarpoonHover = false, AppraiserLog = false, SafeMode = false, PlayerEsp = false, EspHealth = true, EventEsp = false,
     AutoFavourite = false,
     ReelSnap = false, FreezeFish = false, NoFail = false, FillBar = false, ProgMod = false,
 }
@@ -2127,6 +2127,43 @@ function Extra.applyWorld()
     end
 end
 
+-- Potato mode flags, set with the executor's setfflag. The names and values are written FROM MEMORY and are NOT checked against this
+-- client: Roblox ignores flags it does not know or does not allow, and some only take effect at startup. Each flag is set on its own
+-- in a pcall and logged, so the log shows what the executor accepted. Old values are read back with getfflag when it exists.
+Extra.potatoFlags = {
+    { "DFFlagTextureQualityOverrideEnabled", "True" },
+    { "DFIntTextureQualityOverride", "0" },
+    { "FFlagDisablePostFx", "True" },
+    { "FIntDebugForceMSAASamples", "0" },
+    { "DFIntDebugFRMQualityLevelOverride", "1" },
+    { "FIntRenderShadowIntensity", "0" },
+}
+function Extra.fflagsSet(on)
+    if not setfflag then
+        if on and not Extra.noFflag then Extra.noFflag = true log("fps: this executor has no setfflag, potato flags skipped") end
+        return
+    end
+    if on then
+        Extra.fflagOld = {}
+        local okN = 0
+        for _, f in ipairs(Extra.potatoFlags) do
+            if getfflag then
+                local okG, old = pcall(getfflag, f[1])
+                if okG and old ~= nil and old ~= "" then Extra.fflagOld[f[1]] = tostring(old) end
+            end
+            if pcall(setfflag, f[1], f[2]) then okN += 1 end
+        end
+        log(string.format("fps: potato flags: setfflag accepted %d of %d (accepted is not the same as in effect; some apply after a rejoin)", okN, #Extra.potatoFlags))
+    elseif Extra.fflagOld then
+        local restored = 0
+        for name, old in pairs(Extra.fflagOld) do
+            if pcall(setfflag, name, old) then restored += 1 end
+        end
+        if not getfflag then log("fps: no getfflag, the potato flags stay until you rejoin") end
+        Extra.fflagOld = nil
+    end
+end
+
 local fpsSaved = nil
 -- FPS Booster: everything it changes is written down first and put back when the toggle goes off.
 --   lighting: shadows, post effects, atmosphere haze; terrain: decoration, water waves/reflection; render quality level 1;
@@ -2172,6 +2209,7 @@ local function applyFps()
     if State.FPSBoost and not fpsSaved then
         fpsSaved = { records = {}, seen = setmetatable({}, { __mode = "k" }), lastSweep = os.clock(), sweeping = false }
         fpsSet(Lighting, "GlobalShadows", false)
+        pcall(Extra.fflagsSet, true)
         for _, e in ipairs(Lighting:GetChildren()) do
             if e:IsA("PostEffect") then fpsSet(e, "Enabled", false) end
             if e:IsA("Atmosphere") then fpsSet(e, "Density", 0) fpsSet(e, "Haze", 0) end
@@ -2194,6 +2232,7 @@ local function applyFps()
     elseif not State.FPSBoost and fpsSaved then
         local saved = fpsSaved
         fpsSaved = nil
+        pcall(Extra.fflagsSet, false)
         for _, rec in ipairs(saved.records) do
             if rec[1].Parent or rec[1] == Lighting then pcall(function() rec[1][rec[2]] = rec[3] end) end
         end
@@ -5454,6 +5493,116 @@ function Extra.dumpChests()
     end)
 end
 
+--==================== TREASURE APPRAISER MENU (EventAppraise) ====================
+-- What the dumps show: the menu is ReplicatedStorage.client.modules.ui.EventAppraise (it uses PlayerGui.EventAppraise.EventAppraise) with
+-- a shared module ReplicatedStorage.shared.modules.EventAppraise, and these remotes under ReplicatedStorage.packages.Net:
+--   RE/EventAppraiseService/RequestAppraiseUI, StartAppraise, CancelAppraise, TakeNow (cash out), Complete, RF/EventAppraiseService/SelectIndex.
+-- NOT in the dumps: the source of the menu, so it is NOT known whether the client ever receives the multipliers of the cells you have not
+-- picked. If the server keeps them secret, no client code can show them. Dump Appraiser Menu writes the source and the GUI tree so this can be read.
+function Extra.fmt(v, depth)
+    depth = depth or 0
+    local t = typeof(v)
+    if t == "table" then
+        if depth > 3 then return "{...}" end
+        local parts, n = {}, 0
+        for k, x in pairs(v) do
+            n += 1
+            if n > 60 then parts[#parts + 1] = "..." break end
+            parts[#parts + 1] = tostring(k) .. "=" .. Extra.fmt(x, depth + 1)
+        end
+        return "{" .. table.concat(parts, ", ") .. "}"
+    elseif t == "string" then
+        return string.format("%q", v)
+    end
+    return tostring(v)
+end
+
+Extra.appraiserEvents = { "Complete", "RequestAppraiseUI", "StartAppraise", "CancelAppraise", "TakeNow" }
+function Extra.appraiserHook()
+    if Extra.appraiserHooked then return end
+    local pk = RS:FindFirstChild("packages")
+    local net = pk and pk:FindFirstChild("Net")
+    if not net then log("appraiser: ReplicatedStorage.packages.Net not found") return end
+    local n = 0
+    for _, name in ipairs(Extra.appraiserEvents) do
+        local r = net:FindFirstChild("RE/EventAppraiseService/" .. name)
+        if r and r:IsA("RemoteEvent") then
+            n += 1
+            r.OnClientEvent:Connect(function(...)
+                if not State.AppraiserLog then return end
+                local args = table.pack(...)
+                local parts = {}
+                for i = 1, args.n do parts[i] = Extra.fmt(args[i]) end
+                log("appraiser server -> client " .. name .. "(" .. table.concat(parts, ", ") .. ")")
+            end)
+        end
+    end
+    Extra.appraiserHooked = true
+    log("appraiser: listening to " .. n .. " of " .. #Extra.appraiserEvents .. " server events")
+end
+
+function Extra.dumpAppraiser()
+    if Extra.dumpingAppraiser then return end
+    if not writefile then log("appraiser dump: this executor has no writefile") return end
+    Extra.dumpingAppraiser = true
+    task.spawn(function()
+        local ok, err = pcall(function()
+            local out = {}
+            local function add(s2) out[#out + 1] = s2 end
+            -- 1. source of every script whose path mentions eventappraise
+            add("== scripts with eventappraise in the path ==")
+            local found = 0
+            for _, rootInst in ipairs({ RS, LocalPlayer:FindFirstChild("PlayerScripts"), LocalPlayer:FindFirstChild("PlayerGui") }) do
+                if rootInst then
+                    for i, d in ipairs(rootInst:GetDescendants()) do
+                        if (d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Script")) and string.find(string.lower(d:GetFullName()), "eventappraise", 1, true) then
+                            found += 1
+                            add("==== " .. d:GetFullName() .. " (" .. d.ClassName .. ") ====")
+                            if decompile then
+                                local dok, src = pcall(decompile, d)
+                                add(dok and type(src) == "string" and string.sub(src, 1, 300000) or ("-- decompile failed: " .. tostring(src)))
+                            else
+                                add("-- this executor has no decompile")
+                            end
+                        end
+                        if i % 1500 == 0 then task.wait() end
+                    end
+                end
+            end
+            add("(" .. found .. " script(s))")
+            add("")
+            -- 2. the data of the shared module, if it can be required (keys, types, short values)
+            add("== require(ReplicatedStorage.shared.modules.EventAppraise) ==")
+            local okM, mod = pcall(function() return require(resolve(RS, "shared.modules.EventAppraise")) end)
+            add(okM and Extra.fmt(mod) or ("-- require failed: " .. tostring(mod)))
+            add("")
+            -- 3. the GUI: every object under PlayerGui.EventAppraise, with text, visibility and attributes
+            add("== PlayerGui.EventAppraise tree ==")
+            local gui = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("EventAppraise")
+            if gui then
+                add("Enabled = " .. tostring(gui.Enabled))
+                for i, d in ipairs(gui:GetDescendants()) do
+                    if i > 4000 then add("... cut at 4000") break end
+                    local line = d.ClassName .. " " .. string.sub(d:GetFullName(), #gui:GetFullName() + 2)
+                    pcall(function()
+                        if d:IsA("GuiObject") then line ..= "  visible=" .. tostring(d.Visible) end
+                        if d:IsA("TextLabel") or d:IsA("TextButton") then line ..= "  text=" .. string.format("%q", d.Text) end
+                        if d:IsA("ImageLabel") or d:IsA("ImageButton") then line ..= "  image=" .. tostring(d.Image) end
+                    end)
+                    add(line)
+                    for k, v in pairs(d:GetAttributes()) do add("    attr " .. tostring(k) .. " = " .. tostring(v)) end
+                end
+            else
+                add("-- PlayerGui.EventAppraise does not exist right now")
+            end
+            writefile("appraiser_dump.txt", table.concat(out, "\n"))
+            log("appraiser dump: written to AMR/Fisch/appraiser_dump.txt (" .. found .. " script(s))")
+        end)
+        Extra.dumpingAppraiser = false
+        if not ok then log("appraiser dump failed: " .. tostring(err)) end
+    end)
+end
+
 -- Safe Mode: keeps the movement features off (they are the ones a server can measure: speed, flight, noclip, walking on water, extra jumps)
 Extra.safeKeys = { "Speed", "Fly", "NoClip", "WalkWater", "InfJump" }
 function Extra.safeTick()
@@ -6456,6 +6605,9 @@ local function buildUI()
         "Writes game_dump_world.txt: every tag with examples and the main world folders. Shows where roaming fish and chests live.")
     addButton(probes, "Dump Harpoon Tool", function() Extra.dumpHarpoonTool() end,
         "Hold a harpoon gun or spear first. Writes harpoon_tool.txt: the tool's tree, attributes, code and the harpoon remotes. Shows how the shot is requested.")
+    addButton(probes, "Dump Appraiser Menu", function() Extra.dumpAppraiser() end,
+        "Talk to the Treasure Appraiser and open the lottery menu first, then press this. Writes appraiser_dump.txt: the menu code, its shared module and every button and label of the menu.")
+    addToggle(probes, "AppraiserLog", "Log Appraiser Server Events", "Writes what the server sends to the menu (start, complete, cash out) into the log. Play a few rounds with it on.")
     addButton(probes, "Dump Chests And Maps", function() Extra.dumpChests() end,
         "Writes chests_probe.txt: chest folders, chest spawns, your map/key/chest inventory entries and the chest code. Run it with a Treasure Map in the inventory.")
     addButton(probes, "Dump Cast Code (fast)", function() Extra.dumpCast() end,
@@ -6582,6 +6734,7 @@ local function buildUI()
     task.spawn(function()
         while Run.alive do
             pcall(Extra.harpoonFinishTick)
+            if State.AppraiserLog and not Extra.appraiserHooked then pcall(Extra.appraiserHook) end
             task.wait(0.2)
         end
     end)
